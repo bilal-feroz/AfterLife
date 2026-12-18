@@ -1,10 +1,13 @@
 // The Gatekeeper's fix prompt: what kept a pull request from merging, written
-// for the same Tirion session that made it. It names the failing quality gate
-// conditions, the new SonarQube issues (rule, `file:line`, message and why the
-// rule matters) and the red crash-matrix cells. The same findings always
-// render the same bytes, so a resumed round hands Tirion the same prompt.
+// for the same Tirion session that made it. Its first sentence names what
+// blocks the merge: failing quality gate conditions, blocking new issues (how
+// many, and the highest severity) and red crash-matrix cells. Then it lists the
+// failing conditions, the new SonarQube issues (rule, `file:line`, message and
+// why the rule matters) and the red cells. The same findings always render the
+// same bytes, so a resumed round hands Tirion the same prompt.
 
 import { CRASH_POINTS, type MatrixRow } from "../surgeon/task-file.ts";
+import { BLOCKING_DESCRIPTION, blockingIssues, effectiveSeverity, highestSeverity } from "./blocking.ts";
 import {
   byFileAndLine,
   compareText,
@@ -80,23 +83,55 @@ function byCrashPoint(a: MatrixRow, b: MatrixRow): number {
   return pointRank(a.point) - pointRank(b.point) || compareText(a.point, b.point) || compareText(a.job, b.job);
 }
 
-function summary(input: FixPromptInput): string {
-  const gate =
-    input.qualityGate.status === "OK"
-      ? "SonarQube Cloud's quality gate passes"
-      : `SonarQube Cloud's quality gate is \`${input.qualityGate.status}\``;
-  const matrix =
-    input.redCells.length === 0
-      ? "the crash matrix is green"
-      : `the crash matrix has ${plural(input.redCells.length, "red cell", "red cells")}`;
-  return `${gate}, and ${matrix}.`;
+/** `a`, `a and b`, `a, b and c`. */
+export function joinAnd(parts: readonly string[]): string {
+  if (parts.length <= 1) {
+    return parts.join("");
+  }
+  return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
+
+function gateBlocker(gate: QualityGate): string | undefined {
+  const failing = failingConditions(gate).length;
+  if (failing > 0) {
+    return plural(failing, "failing quality gate condition", "failing quality gate conditions");
+  }
+  return gate.status === "OK" ? undefined : `a quality gate status of \`${gate.status}\``;
+}
+
+function issuesBlocker(issues: readonly SonarIssue[]): string | undefined {
+  const blocking = blockingIssues(issues);
+  if (blocking.length === 0) {
+    return undefined;
+  }
+  const count = plural(blocking.length, "blocking new issue", "blocking new issues");
+  return `${count} (highest severity ${highestSeverity(blocking)})`;
+}
+
+function matrixBlocker(redCells: readonly MatrixRow[]): string | undefined {
+  return redCells.length === 0 ? undefined : plural(redCells.length, "red crash-matrix cell", "red crash-matrix cells");
+}
+
+/** What keeps the pull request from merging, in words; empty when nothing does. */
+export function blockers(input: Pick<FixPromptInput, "qualityGate" | "issues" | "redCells">): string[] {
+  const found = [gateBlocker(input.qualityGate), issuesBlocker(input.issues), matrixBlocker(input.redCells)];
+  return found.filter((blocker): blocker is string => blocker !== undefined);
+}
+
+function opening(input: FixPromptInput): string {
+  const checked = `The Gatekeeper checked your pull request from \`${input.branch}\``;
+  const found = blockers(input);
+  if (found.length === 0) {
+    return `${checked}, and nothing in it blocks the merge.`;
+  }
+  return `${checked}, and it cannot merge yet: ${joinAnd(found)}. Fix every finding below in this worktree.`;
 }
 
 function heading(input: FixPromptInput): string[] {
   return [
     `# Gatekeeper round ${input.round} of ${input.maxRounds}: pull request #${input.pr} (\`${input.jobId}\`)`,
     "",
-    `The Gatekeeper checked your pull request from \`${input.branch}\`, and it cannot merge yet: ${summary(input)} Fix every finding below in this worktree.`,
+    opening(input),
     "",
   ];
 }
@@ -117,8 +152,9 @@ function gateSection(gate: QualityGate): string[] {
   return [`## Quality gate: ${gate.status}`, "", ...lines, ""];
 }
 
-function issueRow(issue: SonarIssue): string {
-  return `| \`${cell(issue.rule)}\` | ${cell(issue.severity)} | \`${cell(location(issue))}\` | ${cell(issue.message)} |`;
+/** One row of an issue table (`| Rule | Severity | Where | Message |`); the severity is the issue's most serious. */
+export function issueRow(issue: SonarIssue): string {
+  return `| \`${cell(issue.rule)}\` | ${cell(effectiveSeverity(issue))} | \`${cell(location(issue))}\` | ${cell(issue.message)} |`;
 }
 
 /** `code smell, MAJOR`: the rule's type in words and its severity, whichever SonarQube gave. */
@@ -180,8 +216,11 @@ function issuesSection(issues: readonly SonarIssue[], rules: Readonly<Record<str
   const hidden = sorted.length - shown.length;
   const more = hidden > 0 ? ["", `And ${plural(hidden, "more issue", "more issues")}; SonarQube lists them all on the pull request.`] : [];
   const byRule = [...messagesByRule(shown)].sort(([a], [b]) => compareText(a, b));
+  const blocking = blockingIssues(sorted).length;
   return [
     `## New issues (${sorted.length})`,
+    "",
+    `Blocking: ${blocking} of ${sorted.length}. An issue blocks the merge when it has ${BLOCKING_DESCRIPTION}; the others don't, but fix them too if the change is small.`,
     "",
     "| Rule | Severity | Where | Message |",
     "| --- | --- | --- | --- |",

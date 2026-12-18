@@ -2,7 +2,10 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { MatrixRow } from "../surgeon/task-file.ts";
 import {
+  blockers,
   cell,
+  issueRow,
+  joinAnd,
   location,
   MAX_ISSUES_IN_PROMPT,
   MAX_MESSAGES_PER_RULE,
@@ -23,13 +26,43 @@ const ISSUES: SonarIssue[] = [
     key: "I2",
     rule: "typescript:S3776",
     severity: "CRITICAL",
+    impacts: [{ softwareQuality: "MAINTAINABILITY", severity: "HIGH" }],
     file: FILE,
     line: 40,
     message: "Refactor this function to reduce its Cognitive Complexity from 18 to the 15 allowed.",
   },
-  { key: "I1", rule: "typescript:S1854", severity: "MAJOR", file: FILE, line: 12, message: 'Remove this useless assignment to variable "charge".' },
-  { key: "I3", rule: "typescript:S1854", severity: "MAJOR", file: "shop/jobs/legacy/fulfil-order.test.ts", line: null, message: "A | pipe\nand a newline" },
+  {
+    key: "I1",
+    rule: "typescript:S1854",
+    severity: "MAJOR",
+    impacts: [],
+    file: FILE,
+    line: 12,
+    message: 'Remove this useless assignment to variable "charge".',
+  },
+  {
+    key: "I3",
+    rule: "typescript:S1854",
+    severity: "MAJOR",
+    impacts: [],
+    file: "shop/jobs/legacy/fulfil-order.test.ts",
+    line: null,
+    message: "A | pipe\nand a newline",
+  },
 ];
+
+/** An issue of `severity` with `impacts`, for the tests that only care about blocking. */
+function issueOf(line: number, severity: string, impactSeverities: readonly string[] = []): SonarIssue {
+  return {
+    key: `S${line}`,
+    rule: "typescript:S1192",
+    severity,
+    impacts: impactSeverities.map((impact) => ({ softwareQuality: "MAINTAINABILITY", severity: impact })),
+    file: FILE,
+    line,
+    message: `Issue on line ${line}.`,
+  };
+}
 
 const RED_CELLS: MatrixRow[] = [
   {
@@ -93,7 +126,7 @@ function input(extra: Partial<FixPromptInput> = {}): FixPromptInput {
 const EXPECTED = [
   "# Gatekeeper round 1 of 3: pull request #101 (`legacy`)",
   "",
-  "The Gatekeeper checked your pull request from `night/2026-12-18/legacy`, and it cannot merge yet: SonarQube Cloud's quality gate is `ERROR`, and the crash matrix has 2 red cells. Fix every finding below in this worktree.",
+  "The Gatekeeper checked your pull request from `night/2026-12-18/legacy`, and it cannot merge yet: 2 failing quality gate conditions, 3 blocking new issues (highest severity CRITICAL) and 2 red crash-matrix cells. Fix every finding below in this worktree.",
   "",
   "## Quality gate: ERROR",
   "",
@@ -103,6 +136,8 @@ const EXPECTED = [
   "| `new_violations` | 3 | at most 0 |",
   "",
   "## New issues (3)",
+  "",
+  "Blocking: 3 of 3. An issue blocks the merge when it has severity `BLOCKER`, `CRITICAL` or `MAJOR`, or a `BLOCKER`, `HIGH` or `MEDIUM` impact; the others don't, but fix them too if the change is small.",
   "",
   "| Rule | Severity | Where | Message |",
   "| --- | --- | --- | --- |",
@@ -140,11 +175,21 @@ const EXPECTED = [
   "",
 ].join("\n");
 
+const CHECKED = "The Gatekeeper checked your pull request from `night/2026-12-18/legacy`";
+
+const GATE_OK_MATRIX_GREEN: Partial<FixPromptInput> = { qualityGate: { status: "OK", conditions: [] }, rules: {}, redCells: [] };
+
+/** The prompt's first sentence, under its heading. */
+function openingOf(prompt: string): string {
+  return prompt.split("\n")[2];
+}
+
 function manyIssues(count: number): SonarIssue[] {
   return Array.from({ length: count }, (_, index) => ({
     key: `K${index}`,
     rule: "typescript:S1854",
     severity: "MAJOR",
+    impacts: [],
     file: FILE,
     line: index + 1,
     message: `Issue ${index + 1}`,
@@ -170,15 +215,51 @@ describe("fix prompt", () => {
     assert.match(text, /^node chaos\/matrix-cli\.ts --job legacy$/m);
   });
 
-  it("says when the gate passes but the matrix is red, and when the matrix is green but the gate fails", () => {
-    const gateOk = renderFixPrompt(input({ qualityGate: { status: "OK", conditions: [] }, issues: [], redCells: [RED_CELLS[0]] }));
-    assert.match(gateOk, /it cannot merge yet: SonarQube Cloud's quality gate passes, and the crash matrix has 1 red cell\./);
-    assert.match(gateOk, /^## Quality gate: OK\n\nNo condition of the quality gate fails\.$/m);
-    assert.match(gateOk, /^## New issues\n\nSonarQube reports no new issues\.$/m);
-    assert.doesNotMatch(gateOk, /Why these rules matter/);
+  it("opens by naming only what blocks the merge", () => {
+    const matrixRed = renderFixPrompt(input({ qualityGate: { status: "OK", conditions: [] }, issues: [], redCells: [RED_CELLS[0]] }));
+    assert.equal(openingOf(matrixRed), `${CHECKED}, and it cannot merge yet: 1 red crash-matrix cell. Fix every finding below in this worktree.`);
+    assert.match(matrixRed, /^## Quality gate: OK\n\nNo condition of the quality gate fails\.$/m);
+    assert.match(matrixRed, /^## New issues\n\nSonarQube reports no new issues\.$/m);
+    assert.doesNotMatch(matrixRed, /Why these rules matter/);
     const matrixGreen = renderFixPrompt(input({ redCells: [] }));
-    assert.match(matrixGreen, /quality gate is `ERROR`, and the crash matrix is green\./);
+    assert.equal(
+      openingOf(matrixGreen),
+      `${CHECKED}, and it cannot merge yet: 2 failing quality gate conditions and 3 blocking new issues (highest severity CRITICAL). Fix every finding below in this worktree.`,
+    );
     assert.match(matrixGreen, /^## Crash matrix\n\nEvery cell of the crash matrix is green\.$/m);
+    const statusOnly = renderFixPrompt(input({ qualityGate: { status: "ERROR", conditions: [] }, issues: [], redCells: [] }));
+    assert.equal(
+      openingOf(statusOnly),
+      `${CHECKED}, and it cannot merge yet: a quality gate status of \`ERROR\`. Fix every finding below in this worktree.`,
+    );
+  });
+
+  it("names a new MAJOR issue as what blocks, even when the gate passes and the matrix is green", () => {
+    // What SonarQube Cloud reported on pull request #2: gate OK, matrix green, one new MAJOR code smell.
+    const text = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [issueOf(370, "MAJOR")] }));
+    const opening = openingOf(text);
+    assert.equal(
+      opening,
+      `${CHECKED}, and it cannot merge yet: 1 blocking new issue (highest severity MAJOR). Fix every finding below in this worktree.`,
+    );
+    assert.doesNotMatch(opening, /passes|green/);
+    assert.match(text, /^Blocking: 1 of 1\. An issue blocks the merge when it has severity `BLOCKER`, `CRITICAL` or `MAJOR`/m);
+  });
+
+  it("counts an issue's impacts in its severity, and leaves issues that don't block out of the opening", () => {
+    const issues = [issueOf(1, "MINOR"), issueOf(2, "MAJOR"), issueOf(3, "MINOR", ["LOW", "HIGH"]), issueOf(4, "INFO", ["LOW"])];
+    const mixed = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues }));
+    assert.equal(
+      openingOf(mixed),
+      `${CHECKED}, and it cannot merge yet: 2 blocking new issues (highest severity HIGH). Fix every finding below in this worktree.`,
+    );
+    assert.match(mixed, /^Blocking: 2 of 4\./m);
+    assert.match(mixed, /^\| `typescript:S1192` \| HIGH \| `shop\/jobs\/legacy\/fulfil-order\.ts:3` \| Issue on line 3\. \|$/m);
+    assert.match(mixed, /^\| `typescript:S1192` \| LOW \| `shop\/jobs\/legacy\/fulfil-order\.ts:4` \| Issue on line 4\. \|$/m);
+
+    const minorOnly = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [issueOf(1, "MINOR")] }));
+    assert.equal(openingOf(minorOnly), `${CHECKED}, and nothing in it blocks the merge.`);
+    assert.match(minorOnly, /^Blocking: 0 of 1\./m);
   });
 
   it("does not promise another round on the last one", () => {
@@ -202,7 +283,7 @@ describe("fix prompt", () => {
     const text = renderFixPrompt(
       input({
         qualityGate: { status: "ERROR", conditions: [{ metric: "m", status: "ERROR", comparator: "", threshold: "1", actual: "" }] },
-        issues: [{ key: "X", rule: "x:y", severity: "MINOR", file: "a.ts", line: 1, message: "m" }],
+        issues: [{ key: "X", rule: "x:y", severity: "MINOR", impacts: [], file: "a.ts", line: 1, message: "m" }],
         rules: { "x:y": { name: "Named", type: "", severity: "", rationale: "", url: null } },
         redCells: [
           { job: "legacy", point: "after-email", invariants: [], ok: false },
@@ -228,7 +309,15 @@ describe("fix prompt", () => {
   });
 
   it("without a rationale, quotes up to MAX_MESSAGES_PER_RULE distinct messages and still links the rule's page", () => {
-    const issue = (line: number, rule: string, message: string): SonarIssue => ({ key: `K${line}`, rule, severity: "MINOR", file: FILE, line, message });
+    const issue = (line: number, rule: string, message: string): SonarIssue => ({
+      key: `K${line}`,
+      rule,
+      severity: "MINOR",
+      impacts: [],
+      file: FILE,
+      line,
+      message,
+    });
     const text = renderFixPrompt(
       input({
         issues: [
@@ -256,8 +345,8 @@ describe("fix prompt", () => {
 describe("fix prompt helpers", () => {
   it("formats cells, locations, requirements and counts", () => {
     assert.equal(cell(" a|b\r\nc "), String.raw`a\|b c`);
-    assert.equal(location({ key: "k", rule: "r", severity: "s", file: "f.ts", line: 3, message: "" }), "f.ts:3");
-    assert.equal(location({ key: "k", rule: "r", severity: "s", file: "f.ts", line: null, message: "" }), "f.ts");
+    assert.equal(location({ key: "k", rule: "r", severity: "s", impacts: [], file: "f.ts", line: 3, message: "" }), "f.ts:3");
+    assert.equal(location({ key: "k", rule: "r", severity: "s", impacts: [], file: "f.ts", line: null, message: "" }), "f.ts");
     const condition = { metric: "m", status: "ERROR", threshold: "80", actual: "1" };
     assert.equal(requirement({ ...condition, comparator: "LT" }), "at least 80");
     assert.equal(requirement({ ...condition, comparator: "GT" }), "at most 80");
@@ -274,5 +363,21 @@ describe("fix prompt helpers", () => {
     assert.equal(ruleKind("SECURITY_HOTSPOT", ""), "security hotspot");
     assert.equal(ruleKind("", "HIGH"), "HIGH");
     assert.equal(ruleKind("", ""), "");
+  });
+
+  it("joins phrases, finds the blockers and shows an issue's most serious severity", () => {
+    assert.equal(joinAnd([]), "");
+    assert.equal(joinAnd(["a"]), "a");
+    assert.equal(joinAnd(["a", "b"]), "a and b");
+    assert.equal(joinAnd(["a", "b", "c"]), "a, b and c");
+    assert.deepEqual(blockers({ qualityGate: { status: "OK", conditions: [] }, issues: [issueOf(1, "MINOR")], redCells: [] }), []);
+    assert.deepEqual(
+      blockers({ qualityGate: { status: "NONE", conditions: [] }, issues: [issueOf(1, "BLOCKER"), issueOf(2, "INFO")], redCells: RED_CELLS }),
+      ["a quality gate status of `NONE`", "1 blocking new issue (highest severity BLOCKER)", "2 red crash-matrix cells"],
+    );
+    assert.equal(
+      issueRow(issueOf(9, "MINOR", ["MEDIUM"])),
+      "| `typescript:S1192` | MEDIUM | `shop/jobs/legacy/fulfil-order.ts:9` | Issue on line 9. |",
+    );
   });
 });
