@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+
+# secrets: never commit keys or tokens
+.env
+.env.*
+!.env.example
+
+# local runtime state (stores, sandboxes, scratch)
+.afterlife/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+tmp/
+
+# build and test output
+dist/
+coverage/
+.nyc_output/
+*.tsbuildinfo
+
+# private planning material (kept out of the public repo)
+research_notes/
+reports/
+
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
