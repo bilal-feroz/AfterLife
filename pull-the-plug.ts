@@ -1039,11 +1039,56 @@ export async function runDrill(options: DrillOptions): Promise<DrillReport> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Ctrl+C
+
+/** The exit code after Ctrl+C or SIGTERM: 128 plus SIGINT's number, as a shell reports it. */
+export const SIGNAL_EXIT_CODE = 130;
+
+/** What stopping on a signal needs: how to kill one child with whatever it started, how to exit, and where to log. */
+export type SignalStop<T> = {
+  kill: (child: T) => Promise<void>;
+  exit: (code: number) => void;
+  log: Logger;
+};
+
+/**
+ * Kill every child the drill started, all at once, wait until every kill has
+ * settled, then exit with SIGNAL_EXIT_CODE. A kill that fails is logged, and
+ * the others still happen. The children are read when the signal comes, so a
+ * child started after the handler was set up is killed too.
+ */
+export async function stopOnSignal<T>(children: Iterable<T>, stop: SignalStop<T>): Promise<void> {
+  const kills = await Promise.allSettled([...children].map((child) => stop.kill(child)));
+  for (const kill of kills) {
+    if (kill.status === "rejected") {
+      stop.log({ service: DRILL_NAME, event: "child_kill_failed", error: errorMessage(kill.reason) });
+    }
+  }
+  stop.exit(SIGNAL_EXIT_CODE);
+}
+
+/**
+ * The SIGINT and SIGTERM handler: stopOnSignal. Should that itself fail, the
+ * failure is logged and the drill still exits with SIGNAL_EXIT_CODE, so Ctrl+C
+ * always ends it.
+ */
+export function onStopSignal<T>(children: Iterable<T>, stop: SignalStop<T>): () => void {
+  return () => {
+    stopOnSignal(children, stop).catch((error: unknown) => {
+      stop.log({ service: DRILL_NAME, event: "signal_stop_failed", error: errorMessage(error) });
+      stop.exit(SIGNAL_EXIT_CODE);
+    });
+  };
+}
+
 async function main(): Promise<void> {
   const children = new Set<RunningChild>();
-  const onSignal = (): void => {
-    Promise.all([...children].map((running) => killProcessTree(running.child))).finally(() => process.exit(130));
-  };
+  const onSignal = onStopSignal(children, {
+    kill: (running) => killProcessTree(running.child),
+    exit: (code) => process.exit(code),
+    log: stderrLog,
+  });
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
   const print = (text: string): void => {

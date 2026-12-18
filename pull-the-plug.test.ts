@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { LIVE_ENV_VARS } from "@future-agi/omega-core/testing";
 import { CRASH_POINT_ENV } from "./chaos/crashpoints.ts";
 import type { CrashPointKill, CrashPointRun } from "./chaos/harness.ts";
@@ -13,6 +14,7 @@ import type { NightLogRecord } from "./crew/log.ts";
 import { NIGHT_CRASH_ENV } from "./crew/night.ts";
 import { execCommand, mustSucceed } from "./crew/surgeon/exec.ts";
 import { ROOT } from "./night-shift.ts";
+import type { LogEntry } from "./services/kit/http.ts";
 import {
   classifyWait,
   CLONE_PREFIX,
@@ -21,6 +23,7 @@ import {
   countStepLines,
   COVERAGE_ENV,
   DEFAULT_STUCK_ORDERS,
+  DRILL_NAME,
   drillCrewEnv,
   drillOutage,
   drillServicesEnv,
@@ -28,6 +31,7 @@ import {
   isNightStep,
   logLines,
   makeThrowawayClone,
+  onStopSignal,
   parseCheckpointLines,
   parseDrillArgs,
   parseNightRecords,
@@ -39,14 +43,17 @@ import {
   renderDrillReport,
   requireStep,
   runDrill,
+  SIGNAL_EXIT_CODE,
   stepEvent,
   stepInside,
   stepLabel,
   stepState,
+  stopOnSignal,
   type CheckpointLine,
   type DrillEvidence,
   type DrillReport,
   type OrderCheck,
+  type SignalStop,
 } from "./pull-the-plug.ts";
 
 const NIGHT = "2026-12-19";
@@ -518,6 +525,86 @@ describe("the throwaway clone", () => {
     assert.doesNotThrow(() => removeLink(join(base, "nothing-here")));
     assert.throws(() => removeLink(join(source, "node_modules")), /is not a link/);
     assert.ok(existsSync(join(source, "node_modules", "pkg", "marker.txt")));
+  });
+});
+
+describe("Ctrl+C during the drill", () => {
+  type Recording = { stop: SignalStop<string>; events: string[]; logs: LogEntry[]; exited: Promise<number> };
+
+  /**
+   * A stop that records every kill, its end, and every exit, in order. A child
+   * named in `failing` will not die; `exit` refuses `exitRefusals` times before
+   * it goes through, and `exited` resolves with the code it went through with.
+   */
+  function recordingStop(failing: ReadonlySet<string> = new Set(), exitRefusals = 0): Recording {
+    const events: string[] = [];
+    const logs: LogEntry[] = [];
+    let refusals = exitRefusals;
+    let resolveExit: (code: number) => void = () => undefined;
+    const exited = new Promise<number>((resolve) => {
+      resolveExit = resolve;
+    });
+    const stop: SignalStop<string> = {
+      kill: async (child) => {
+        events.push(`kill ${child}`);
+        await nextTurn();
+        if (failing.has(child)) {
+          throw new Error(`${child} would not die`);
+        }
+        events.push(`killed ${child}`);
+      },
+      exit: (code) => {
+        events.push(`exit ${code}`);
+        if (refusals > 0) {
+          refusals -= 1;
+          throw new Error("exit refused");
+        }
+        resolveExit(code);
+      },
+      log: (entry) => {
+        logs.push(entry);
+      },
+    };
+    return { stop, events, logs, exited };
+  }
+
+  it("kills every child at once, waits until every kill is over, then exits 130", async () => {
+    const { stop, events, logs } = recordingStop();
+    await stopOnSignal(["services", "crew"], stop);
+    assert.equal(SIGNAL_EXIT_CODE, 130);
+    assert.deepEqual(events, ["kill services", "kill crew", "killed services", "killed crew", "exit 130"]);
+    assert.deepEqual(logs, []);
+  });
+
+  it("logs a kill that fails, kills the others anyway, and still exits", async () => {
+    const { stop, events, logs } = recordingStop(new Set(["crew"]));
+    await stopOnSignal(["services", "crew", "traffic"], stop);
+    assert.deepEqual(events, ["kill services", "kill crew", "kill traffic", "killed services", "killed traffic", "exit 130"]);
+    assert.deepEqual(logs, [{ service: DRILL_NAME, event: "child_kill_failed", error: "crew would not die" }]);
+  });
+
+  it("exits at once when no child is running", async () => {
+    const { stop, events } = recordingStop();
+    await stopOnSignal([], stop);
+    assert.deepEqual(events, ["exit 130"]);
+  });
+
+  it("kills the children running when the signal comes, those started after the handler was set up included", async () => {
+    const children = new Set<string>(["services"]);
+    const { stop, events, exited } = recordingStop();
+    const handler = onStopSignal(children, stop);
+    children.add("crew");
+    handler();
+    assert.equal(await exited, SIGNAL_EXIT_CODE);
+    assert.deepEqual(events, ["kill services", "kill crew", "killed services", "killed crew", "exit 130"]);
+  });
+
+  it("still exits when stopping itself fails, and says why", async () => {
+    const { stop, events, logs, exited } = recordingStop(new Set(), 1);
+    onStopSignal([], stop)();
+    assert.equal(await exited, SIGNAL_EXIT_CODE);
+    assert.deepEqual(events, ["exit 130", "exit 130"]);
+    assert.deepEqual(logs, [{ service: DRILL_NAME, event: "signal_stop_failed", error: "exit refused" }]);
   });
 });
 
