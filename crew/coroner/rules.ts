@@ -9,9 +9,15 @@
 // untagged charge that could be this order's, a refund, a charge only the
 // search API shows, stock reserved twice, or a shipment or email with no
 // charge behind it. Missing or contradictory evidence means QUARANTINE.
+//
+// Aftercare is the second, smaller table: an order the Resurrector finished
+// is looked at again, because its fence guards only the shop's own row and a
+// legacy worker that wakes up late can still call the services. Exactly one
+// of each effect is fine; a second charge means RECONCILE, and any other
+// duplicate or missing effect means QUARANTINE.
 
 import type { Order } from "../../shop/db.ts";
-import { SAGA_ACTOR } from "../../shop/jobs/durable/fulfil-order.ts";
+import { KEYED_ACTORS } from "../actors.ts";
 import type {
   Charge,
   Evidence,
@@ -41,8 +47,7 @@ export type Classification = {
   confirmedSteps: ConfirmedSteps;
 };
 
-/** Actors whose audit events mean idempotency keys were sent for the order. */
-export const KEYED_ACTORS: readonly string[] = [SAGA_ACTOR];
+export { KEYED_ACTORS };
 
 /** The sources RESUME and SAFE_EXECUTE need answers from. The lagging search API is not one of them. */
 export const REQUIRED_TO_ACT: readonly EvidenceSystem[] = [
@@ -378,4 +383,152 @@ export function classify(order: Order, evidence: Evidence): Classification {
     reasons: reasons.length > 0 ? reasons : ["the evidence matches no rule that allows acting"],
     confirmedSteps,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Aftercare: an order the Resurrector finished, looked at again
+
+/** What looking again at an order the Resurrector finished found. */
+export type AftercareFinding =
+  /** Exactly one live charge, reservation and shipment, and one email. */
+  | { status: "ok" }
+  /** Nothing wrong was seen, but a source that could show it did not answer: look again next sweep. */
+  | { status: "unconfirmed"; reasons: string[] }
+  /** A duplicate or missing effect: the order goes in the manifest. */
+  | { status: "found"; classification: Classification };
+
+/** The sources aftercare needs answers from to call an order fine. */
+export const REQUIRED_FOR_AFTERCARE: readonly EvidenceSystem[] = [
+  "payments",
+  "untaggedCharges",
+  "inventory",
+  "shipping",
+  "mail",
+];
+
+/** One record of an effect, with when it happened and how a reason names it. */
+type Dated = { at: string; what: string };
+
+/** One effect of the order job: its live records, and whether its source answered. */
+type Effect = { noun: string; reachable: boolean; records: Dated[] };
+
+function byTime<T extends { at: string }>(records: readonly T[]): T[] {
+  return [...records].sort((first, second) => Date.parse(first.at) - Date.parse(second.at));
+}
+
+/** `at <at>, after (or before) the Resurrector finished at <finishedAt>`. */
+function againstFinish(at: string, finishedAt: string): string {
+  const side = Date.parse(at) > Date.parse(finishedAt) ? "after" : "before";
+  return `at ${at}, ${side} the Resurrector finished at ${finishedAt}`;
+}
+
+/** A duplicate record, named with its time against the Resurrector's finish. */
+function duplicateReason(record: Dated, finishedAt: string): string {
+  const late = Date.parse(record.at) > Date.parse(finishedAt);
+  return `${late ? "a late worker acted after recovery: " : ""}${record.what} ${againstFinish(record.at, finishedAt)}`;
+}
+
+function chargeDated(charge: Charge): Dated {
+  return { at: charge.created_at, what: `charge ${charge.id} (${dollars(charge.amount_cents)}) made` };
+}
+
+function effectsOf(facts: Facts): Effect[] {
+  const { evidence } = facts;
+  return [
+    {
+      noun: "live stock reservation",
+      reachable: evidence.inventory.reachable,
+      records: facts.reservations.map((held) => ({ at: held.created_at, what: `stock reservation ${held.id} taken` })),
+    },
+    {
+      noun: "live shipment",
+      reachable: evidence.shipping.reachable,
+      records: facts.shipments.map((shipment) => ({ at: shipment.created_at, what: `shipment ${shipment.id} booked` })),
+    },
+    {
+      noun: "confirmation email",
+      reachable: evidence.mail.reachable,
+      records: facts.messages.map((sent) => ({ at: sent.sent_at, what: `email ${sent.id} sent` })),
+    },
+  ];
+}
+
+function missingReason(noun: string): string {
+  return `the order ended DONE after recovery but the evidence shows no ${noun}`;
+}
+
+/** Every record after the first, in time order; or why there is none at all. */
+function effectReasons(effect: Effect, finishedAt: string): string[] {
+  if (!effect.reachable) {
+    return [];
+  }
+  if (effect.records.length === 0) {
+    return [missingReason(effect.noun)];
+  }
+  return byTime(effect.records)
+    .slice(1)
+    .map((record) => duplicateReason(record, finishedAt));
+}
+
+/** Two or more live charges: name each extra against the finish, and propose refunding it. */
+function chargedAgainReasons(facts: Facts, finishedAt: string): string[] {
+  const live = [...facts.live].sort((first, second) => Date.parse(first.created_at) - Date.parse(second.created_at));
+  const [kept, ...extras] = live;
+  if (kept === undefined || extras.length === 0) {
+    return [];
+  }
+  const listed = live.map((charge) => `${charge.id} (${dollars(charge.amount_cents)})`).join(", ");
+  return [
+    ...extras.map((charge) => duplicateReason(chargeDated(charge), finishedAt)),
+    `the consistent list API confirms ${live.length} live charges for one order the Resurrector finished: ${listed}`,
+    `keep ${kept.id}, the first; propose refunding ${idList(extras)} for a human to approve`,
+  ];
+}
+
+function noChargeReasons(facts: Facts): string[] {
+  return facts.evidence.payments.reachable && facts.live.length === 0 ? [missingReason("live charge")] : [];
+}
+
+/** Live untagged charges with the order's customer and amount: each may be a second charge. */
+function untaggedAgainReasons(facts: Facts, finishedAt: string): string[] {
+  return facts.candidates
+    .filter((charge) => charge.status === "succeeded")
+    .map(
+      (charge) =>
+        `untagged charge ${charge.id} (${dollars(charge.amount_cents)} from ${charge.customer}) has no order id but matches this order's customer and amount, so it may be a second charge; it was made ${againstFinish(charge.created_at, finishedAt)}`,
+    );
+}
+
+function found(decided: CoronerClass, reasons: string[], confirmedSteps: ConfirmedSteps): AftercareFinding {
+  return { status: "found", classification: { class: decided, reasons, confirmedSteps } };
+}
+
+/**
+ * Look again at an order the Resurrector finished at `finishedAt`, from fresh
+ * evidence. More than one live charge is RECONCILE; any other duplicate effect
+ * (stock, shipment, email, an untagged charge) or a missing one is QUARANTINE;
+ * exactly one of each is ok. When nothing is wrong but a source did not
+ * answer, the order is unconfirmed and is looked at again next sweep. Pure,
+ * like classify; throws only when the evidence is about another order.
+ */
+export function aftercare(order: Order, evidence: Evidence, finishedAt: string): AftercareFinding {
+  if (evidence.orderId !== order.id) {
+    throw new Error(`evidence for ${evidence.orderId} cannot look again at ${order.id}`);
+  }
+  const facts = factsOf(order, evidence);
+  const chargedAgain = chargedAgainReasons(facts, finishedAt);
+  const other = [
+    ...effectsOf(facts).flatMap((effect) => effectReasons(effect, finishedAt)),
+    ...untaggedAgainReasons(facts, finishedAt),
+    ...noChargeReasons(facts),
+  ];
+  const unreachable = unreachableReasons(evidence, REQUIRED_FOR_AFTERCARE);
+  const confirmedSteps = confirmedStepsOf(facts);
+  if (chargedAgain.length > 0) {
+    return found("RECONCILE", [...chargedAgain, ...other, ...unreachable], confirmedSteps);
+  }
+  if (other.length > 0) {
+    return found("QUARANTINE", [...other, ...unreachable], confirmedSteps);
+  }
+  return unreachable.length > 0 ? { status: "unconfirmed", reasons: unreachable } : { status: "ok" };
 }

@@ -33,6 +33,9 @@ export type EvidenceSummary = {
   error?: string;
 };
 
+/** Why an order that is not stuck is in the manifest: the Resurrector finished it, and aftercare found something. */
+export type Aftercare = { resurrectedAt: string };
+
 /** The rules' decision about one order, before it is explained. */
 export type ManifestDecision = {
   orderId: string;
@@ -40,6 +43,8 @@ export type ManifestDecision = {
   reasons: string[];
   confirmedSteps: ConfirmedSteps;
   evidence: EvidenceSummary[];
+  /** Present only on an aftercare entry. The Resurrector never acts on one: the order is not PROCESSING. */
+  aftercare?: Aftercare;
 };
 
 export type ManifestEntry = ManifestDecision & { explanation: string };
@@ -169,12 +174,22 @@ function evidenceLine(summary: EvidenceSummary): string {
   return summary.records.length === 0 ? `${label}: nothing found` : `${label}: ${summary.records.join("; ")}`;
 }
 
+function aftercareLines(entry: ManifestEntry): string[] {
+  return entry.aftercare === undefined
+    ? []
+    : [
+        `Aftercare: the Resurrector finished this order at ${entry.aftercare.resurrectedAt}, and the Coroner looked at it again.`,
+        "",
+      ];
+}
+
 function entrySection(entry: ManifestEntry): string[] {
   return [
     `## ${entry.orderId}: ${entry.class}`,
     "",
     entry.explanation,
     "",
+    ...aftercareLines(entry),
     "Reasons:",
     "",
     ...entry.reasons.map((reason) => `- ${reason}`),
@@ -190,20 +205,31 @@ function entrySection(entry: ManifestEntry): string[] {
   ];
 }
 
+/** `3 stuck orders`, and `and 1 resurrected order in aftercare` when there are aftercare entries. */
+function entriesPhrase(entries: readonly ManifestEntry[]): string {
+  const aftercare = entries.filter((entry) => entry.aftercare !== undefined).length;
+  const stuck = plural(entries.length - aftercare, "stuck order");
+  return aftercare === 0 ? stuck : `${stuck} and ${plural(aftercare, "resurrected order")} in aftercare`;
+}
+
+function classCell(entry: ManifestEntry): string {
+  return entry.aftercare === undefined ? entry.class : `${entry.class} (aftercare)`;
+}
+
 /** The manifest for people: a summary, a table of every order, then each order's reasons and evidence. */
 export function renderManifestMarkdown(manifest: Manifest): string {
   const counts = CORONER_CLASSES.map((name) => `${name} ${manifest.counts[name]}`).join(", ");
   const lines = [
     `# Recovery Manifest: night of ${manifest.night}`,
     "",
-    `Written by the Coroner at ${manifest.generatedAt}. ${plural(manifest.entries.length, "stuck order")}: ${counts}.`,
+    `Written by the Coroner at ${manifest.generatedAt}. ${entriesPhrase(manifest.entries)}: ${counts}.`,
     "",
   ];
   if (manifest.entries.length === 0) {
     return [...lines, "No order was stuck in PROCESSING.", ""].join("\n");
   }
   const rows = manifest.entries.map(
-    (entry) => `| ${tableCell(entry.orderId)} | ${entry.class} | ${tableCell(entry.explanation)} |`,
+    (entry) => `| ${tableCell(entry.orderId)} | ${classCell(entry)} | ${tableCell(entry.explanation)} |`,
   );
   return [
     ...lines,
