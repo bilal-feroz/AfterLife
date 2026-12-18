@@ -1,18 +1,20 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { virtualClock, type LoopClock } from "../chaos/loop.ts";
 import type { LogEntry } from "../services/kit/http.ts";
 import { nightPaths } from "./night.ts";
 import {
+  byInstant,
   crewRunners,
   DAY_MS,
   DEFAULT_SWEEP_EVERY_MS,
   DEFAULT_TICK_MS,
   fileSchedulerStore,
   KEEP_TASKS_MS,
+  lastQueuedAt,
   MAX_TASK_ATTEMPTS,
   NIGHT_SCHEDULE_ID,
   nightOfPlan,
@@ -114,6 +116,34 @@ describe("the schedules", () => {
     assert.equal(sweep.cadence, "interval");
     assert.equal(sweep.intervalMs, CONFIG.sweepEveryMs);
     assert.equal(sweep.lastRunAt, undefined);
+  });
+
+  it("takes the sweep's last run from the latest time it was queued, by instant, not by text", () => {
+    const task = (scheduleId: string, queuedAt: string): ScheduledTask => ({
+      key: `${scheduleId}-${queuedAt}`,
+      scheduleId,
+      epochId: queuedAt,
+      night: "2026-12-19",
+      queuedAt,
+      status: "done",
+      attempts: 0,
+    });
+    const state: SchedulerState = {
+      tasks: [
+        task(SWEEP_SCHEDULE_ID, "2026-12-19T02:30:00.000Z"),
+        task(SWEEP_SCHEDULE_ID, "2026-12-19T03:00:00.000Z"),
+        task(NIGHT_SCHEDULE_ID, "2026-12-19T04:00:00.000Z"),
+        task(SWEEP_SCHEDULE_ID, "2026-12-19T02:00:00.000Z"),
+      ],
+    };
+    assert.equal(lastQueuedAt(state, SWEEP_SCHEDULE_ID), "2026-12-19T03:00:00.000Z");
+    assert.equal(lastQueuedAt(state, NIGHT_SCHEDULE_ID), "2026-12-19T04:00:00.000Z");
+    assert.equal(lastQueuedAt({ tasks: [] }, SWEEP_SCHEDULE_ID), undefined);
+    // 03:00 at UTC+1 is 02:00 UTC: earlier than 02:30 UTC, though its text sorts later.
+    assert.deepEqual(
+      ["2026-12-19T03:00:00+01:00", "2026-12-19T02:30:00Z", "2026-12-19T01:00:00Z"].sort(byInstant),
+      ["2026-12-19T01:00:00Z", "2026-12-19T03:00:00+01:00", "2026-12-19T02:30:00Z"],
+    );
   });
 
   it("names a plan's night from its metadata, else from when it was planned", () => {
@@ -312,5 +342,28 @@ describe("the scheduler on disk", () => {
     mkdirSync(paths.dir, { recursive: true });
     writeFileSync(paths.finished, JSON.stringify({ night, finishedAt: "2026-12-18T03:00:00.000Z" }));
     await crewRunners({}, root, () => {}).night(night);
+    assert.deepEqual(
+      logEvents(root).map((line) => [line.role, line.event, line.night]),
+      [["night-shift", "night_already_finished", night]],
+    );
+    assert.equal(existsSync(paths.checkpoint), false, "no step ran, so nothing was checkpointed");
+  });
+
+  it("throws when the crew's night fails, so the scheduler keeps it queued and tries again", async () => {
+    // A folder where the shop database should be cannot be opened, so the sweep fails at once.
+    const night = "2026-12-17";
+    await assert.rejects(crewRunners({ SHOP_DB: root }, root, () => {}).night(night), /sweep/);
+    const events = logEvents(root).map((line) => line.event);
+    assert.ok(events.includes("sweep_failed"), events.join(", "));
+    assert.equal(events.at(-1), "night_failed");
+    assert.equal(existsSync(nightPaths(root, night).finished), false);
   });
 });
+
+/** The lines of the night-shift log's JSON twin under `root`. */
+function logEvents(root: string): { role: string; event: string; night: string }[] {
+  return readFileSync(join(root, "runs", "night-shift.jsonl"), "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as { role: string; event: string; night: string });
+}

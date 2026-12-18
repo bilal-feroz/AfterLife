@@ -144,10 +144,18 @@ export function windowStart(nowMs: number, nightAtMs: number): number {
   return today <= nowMs ? today : today - DAY_MS;
 }
 
-/** When the latest task of `scheduleId` was queued, if any was. */
+/**
+ * Orders ISO times by the instant each one names, earliest first. Not by their
+ * text: `03:00+01:00` is earlier than `02:30Z`.
+ */
+export function byInstant(a: string, b: string): number {
+  return Date.parse(a) - Date.parse(b);
+}
+
+/** When the latest task of `scheduleId` was queued, if any was: the queue times ordered by instant, the last one. */
 export function lastQueuedAt(state: SchedulerState, scheduleId: string): string | undefined {
   const times = state.tasks.filter((task) => task.scheduleId === scheduleId).map((task) => task.queuedAt);
-  return times.sort().at(-1);
+  return times.sort(byInstant).at(-1);
 }
 
 /**
