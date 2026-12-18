@@ -1,0 +1,425 @@
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { GateRecord } from "../gatekeeper/gate.ts";
+import {
+  assembleFacts,
+  billOf,
+  checkGateRecord,
+  checkManifest,
+  checkMatrix,
+  checkResurrection,
+  eventKey,
+  gateProblems,
+  gatherFacts,
+  isGateRecordName,
+  isTroubleEvent,
+  parseEventLine,
+  parseEventLog,
+  problemOfEvent,
+  purgatoryOf,
+  rulesFixed,
+  surgeryOf,
+  timeOfDeathOf,
+  type NightEvent,
+  type NightFacts,
+  type SourceFile,
+} from "./facts.ts";
+import {
+  FIXTURE_NIGHT,
+  eventLine,
+  fixtureEvents,
+  fixtureFacts,
+  fixtureGateRecord,
+  fixtureManifest,
+  fixtureMatrixRows,
+  fixtureResurrection,
+  writeFixtureNight,
+} from "./testing.ts";
+import { shortPath } from "./text.ts";
+
+function cutPaths(files: readonly SourceFile[]): SourceFile[] {
+  return files.map((file) => ({ ...file, path: shortPath(file.path) }));
+}
+
+function withoutSources(facts: NightFacts): NightFacts {
+  return { ...facts, sources: [] };
+}
+
+describe("gatherFacts", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "afterlife-clerk-facts-"));
+  });
+
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("reads the night's files into the fixture facts", async () => {
+    const facts = await gatherFacts(FIXTURE_NIGHT, writeFixtureNight(root));
+    const expected = fixtureFacts();
+    assert.deepEqual(cutPaths(facts.sources), cutPaths(expected.sources));
+    assert.deepEqual(withoutSources(facts), withoutSources(expected));
+  });
+
+  it("counts the night's outages and dead workers and finds its first and last line", async () => {
+    const facts = await gatherFacts(FIXTURE_NIGHT, writeFixtureNight(root));
+    assert.deepEqual(facts.timeOfDeath, {
+      startedAt: "2026-12-17T23:55:00.000Z",
+      endedAt: "2026-12-18T06:40:00.000Z",
+      outages: 2,
+      workersDied: 1,
+    });
+  });
+
+  it("records every missing file, leaves its section empty and invents nothing", async () => {
+    const facts = await gatherFacts(FIXTURE_NIGHT, writeFixtureNight(root, ["manifest", "matrix", "resurrection", "gate", "events"]));
+    assert.deepEqual(
+      facts.sources.map((file) => [file.source, file.status]),
+      [
+        ["manifest", "missing"],
+        ["matrix", "missing"],
+        ["resurrection", "missing"],
+        ["gate", "missing"],
+        ["events", "missing"],
+      ],
+    );
+    assert.deepEqual(
+      facts.wentWrong.map((problem) => `${problem.who}: ${problem.what}`),
+      [
+        "coroner: morning/manifest-2026-12-18.json is missing: no such file",
+        "chaos-lab: morning/matrix-2026-12-18.json is missing: no such file, nor matrix-latest.json",
+        "resurrector: morning/resurrect-2026-12-18.json is missing: no such file",
+        "gatekeeper: .afterlife/gate is missing: no such folder",
+        "night-shift: runs/night-shift.jsonl is missing: no such file",
+      ],
+    );
+    assert.deepEqual(facts.timeOfDeath, { startedAt: null, endedAt: null, outages: null, workersDied: null });
+    assert.equal(facts.resurrection, null);
+    assert.equal(facts.purgatory, null);
+    assert.equal(facts.surgery, null);
+    assert.equal(facts.autopsy, null);
+    assert.deepEqual(facts.bill, { lines: [], totalUsd: 0 });
+    assert.deepEqual(facts.events, []);
+  });
+
+  it("falls back to matrix-latest.json, in either of its shapes, when tonight has no matrix", async () => {
+    const dirs = writeFixtureNight(root, ["matrix"]);
+    writeFileSync(join(dirs.morning, "matrix-latest.json"), JSON.stringify(fixtureMatrixRows().slice(0, 2)));
+    const facts = await gatherFacts(FIXTURE_NIGHT, dirs);
+    assert.equal(facts.autopsy?.file, "matrix-latest.json");
+    assert.equal(facts.autopsy?.latest, true);
+    assert.equal(facts.autopsy?.cells, 2);
+    assert.equal(shortPath(facts.sources[1]?.path ?? ""), "morning/matrix-latest.json");
+    assert.equal(facts.sources[1]?.status, "read");
+    assert.ok(facts.wentWrong.every((problem) => problem.source !== "matrix"));
+  });
+
+  it("records an unreadable file as unreadable and keeps reading the others", async () => {
+    const dirs = writeFixtureNight(root);
+    writeFileSync(join(dirs.morning, `manifest-${FIXTURE_NIGHT}.json`), "{not json");
+    writeFileSync(join(dirs.morning, `resurrect-${FIXTURE_NIGHT}.json`), JSON.stringify({ resurrected: -1 }));
+    writeFileSync(join(dirs.gate, `${FIXTURE_NIGHT}-13.json`), "{}");
+    writeFileSync(join(dirs.gate, "2026-12-17-12.json"), "{}");
+    writeFileSync(join(dirs.gate, `${FIXTURE_NIGHT}-14.json.123.tmp`), "{}");
+    const facts = await gatherFacts(FIXTURE_NIGHT, dirs);
+    const status = (source: string): string[] =>
+      facts.sources.filter((file) => file.source === source).map((file) => `${shortPath(file.path)} ${file.status}`);
+    assert.deepEqual(status("manifest"), ["morning/manifest-2026-12-18.json unreadable"]);
+    assert.deepEqual(status("resurrection"), ["morning/resurrect-2026-12-18.json unreadable"]);
+    assert.deepEqual(status("gate"), ["gate/2026-12-18-12.json read", "gate/2026-12-18-13.json unreadable"]);
+    assert.equal(facts.purgatory, null);
+    assert.equal(facts.resurrection, null);
+    assert.equal(facts.surgery?.length, 1);
+    const whats = facts.wentWrong.map((problem) => problem.what);
+    assert.ok(whats.some((what) => what.startsWith("morning/manifest-2026-12-18.json is unreadable: not JSON: ")), whats.join("\n"));
+    assert.ok(whats.includes("morning/resurrect-2026-12-18.json is unreadable: not a Resurrector summary"));
+    assert.ok(whats.includes("gate/2026-12-18-13.json is unreadable: not a Gatekeeper record"));
+  });
+
+  it("records a file or folder it cannot read, but that is there, as unreadable", async () => {
+    const dirs = writeFixtureNight(root, ["gate", "manifest"]);
+    mkdirSync(join(root, ".afterlife"), { recursive: true });
+    writeFileSync(dirs.gate, "not a folder");
+    mkdirSync(join(dirs.morning, `manifest-${FIXTURE_NIGHT}.json`));
+    const facts = await gatherFacts(FIXTURE_NIGHT, dirs);
+    assert.equal(facts.sources.find((file) => file.source === "gate")?.status, "unreadable");
+    assert.equal(facts.sources.find((file) => file.source === "manifest")?.status, "unreadable");
+    assert.equal(facts.surgery, null);
+    assert.equal(facts.purgatory, null);
+  });
+
+  it("refuses a night that is not a date", async () => {
+    await assert.rejects(gatherFacts("tonight", writeFixtureNight(root)), /night must be YYYY-MM-DD/);
+  });
+});
+
+describe("checking the files", () => {
+  it("takes a manifest only for its own night and only with well-formed entries", () => {
+    assert.equal(checkManifest(fixtureManifest(), FIXTURE_NIGHT).ok, true);
+    assert.deepEqual(checkManifest({ ...fixtureManifest(), night: "2026-12-17" }, FIXTURE_NIGHT), {
+      ok: false,
+      reason: "written for the night of 2026-12-17",
+    });
+    assert.deepEqual(checkManifest({ ...fixtureManifest(), night: 7 }, FIXTURE_NIGHT), { ok: false, reason: "names no night" });
+    assert.deepEqual(checkManifest([], FIXTURE_NIGHT), { ok: false, reason: "not a Recovery Manifest" });
+    const badEntry = { ...fixtureManifest(), entries: [{ orderId: "ord_1", class: "MAYBE" }] };
+    assert.deepEqual(checkManifest(badEntry, FIXTURE_NIGHT), { ok: false, reason: "has an entry that is not a manifest entry" });
+  });
+
+  it("takes matrix rows as a list or as a matrix report, and nothing else", () => {
+    assert.equal(checkMatrix(fixtureMatrixRows()).ok, true);
+    assert.equal(checkMatrix({ rows: fixtureMatrixRows() }).ok, true);
+    assert.deepEqual(checkMatrix({ rows: [{ job: "legacy" }] }), { ok: false, reason: "not crash matrix rows" });
+    assert.deepEqual(checkMatrix("rows"), { ok: false, reason: "not crash matrix rows" });
+  });
+
+  it("keeps only the fields of the Resurrector's summary it reads, and refuses any that are not counts", () => {
+    assert.deepEqual(checkResurrection({ ...fixtureResurrection(), extra: "x" }), { ok: true, value: fixtureResurrection() });
+    assert.equal(checkResurrection(null).ok, false);
+    assert.equal(checkResurrection({ ...fixtureResurrection(), failed: 1.5 }).ok, false);
+    assert.equal(checkResurrection({ ...fixtureResurrection(), byClass: { RESUME: -1 } }).ok, false);
+    assert.equal(checkResurrection({ ...fixtureResurrection(), byClass: [] }).ok, false);
+  });
+
+  it("takes a Gatekeeper record only for its own night and with well-formed rounds", () => {
+    const record = fixtureGateRecord();
+    assert.equal(checkGateRecord(record, FIXTURE_NIGHT).ok, true);
+    assert.deepEqual(checkGateRecord({ ...record, night: "2026-12-19" }, FIXTURE_NIGHT), {
+      ok: false,
+      reason: "written for the night of 2026-12-19",
+    });
+    const broken: unknown[] = [
+      { ...record, rounds: [{ round: 1, findings: { qualityGate: {}, issues: [], redCells: [] } }] },
+      { ...record, rounds: [{ round: 1, findings: { qualityGate: { status: "OK" }, issues: [{}], redCells: [] } }] },
+      { ...record, rounds: [{ round: 1, fix: { tirion: { costUsd: "free" } } }] },
+      { ...record, rounds: [{ round: 1, fix: { attempts: "two" } }] },
+      { ...record, rounds: [{ round: "one" }] },
+      { ...record, outcome: { status: "merged" } },
+      { ...record, pr: "12" },
+    ];
+    for (const json of broken) {
+      assert.deepEqual(checkGateRecord(json, FIXTURE_NIGHT), { ok: false, reason: "not a Gatekeeper record" }, JSON.stringify(json));
+    }
+  });
+
+  it("knows a Gatekeeper record of the night by its name", () => {
+    assert.equal(isGateRecordName("2026-12-18-12.json", FIXTURE_NIGHT), true);
+    assert.equal(isGateRecordName("2026-12-18-12.json.42.tmp", FIXTURE_NIGHT), false);
+    assert.equal(isGateRecordName("2026-12-18-x.json", FIXTURE_NIGHT), false);
+    assert.equal(isGateRecordName("2026-12-17-12.json", FIXTURE_NIGHT), false);
+  });
+});
+
+describe("the night's log", () => {
+  it("keeps the lines of the night by their night field, else by the date of their time", () => {
+    const lines = [
+      eventLine({ at: "2026-12-17T23:00:00.000Z", role: "crew", event: "a", detail: { night: FIXTURE_NIGHT } }),
+      eventLine({ at: "2026-12-18T01:00:00.000Z", role: "crew", event: "b", detail: {} }),
+      eventLine({ at: "2026-12-18T02:00:00.000Z", role: "crew", event: "c", detail: { night: "2026-12-19" } }),
+      eventLine({ at: "2026-12-17T03:00:00.000Z", role: "crew", event: "d", detail: {} }),
+      "",
+      "   ",
+      "[1, 2]",
+      "garbage",
+      JSON.stringify({ at: "2026-12-18T04:00:00.000Z", role: 7, event: "e" }),
+    ];
+    const log = parseEventLog("runs/night-shift.jsonl", lines.join("\r\n"), FIXTURE_NIGHT);
+    assert.deepEqual(
+      log.events.map((event) => event.event),
+      ["a", "b"],
+    );
+    assert.equal(log.unreadableLines, 3);
+  });
+
+  it("parses a line into who, what, when and the rest", () => {
+    assert.deepEqual(parseEventLine('{"at":"t","role":"crew","event":"x","n":1}'), {
+      at: "t",
+      role: "crew",
+      event: "x",
+      detail: { n: 1 },
+    });
+    assert.equal(parseEventLine('"just text"'), undefined);
+  });
+
+  it("names events the same however they are written", () => {
+    assert.equal(eventKey("Outage-Started"), "outage_started");
+    assert.equal(eventKey("  worker killed "), "worker_killed");
+    assert.equal(eventKey(""), "");
+  });
+
+  it("knows an event that failed, timed out, was retried or restarted", () => {
+    for (const name of ["outage_failed", "measures-unavailable", "crash_point_not_reached", "step-resumed", "request-timed-out", "job-dead-lettered", "Retry", "night-resume"]) {
+      assert.equal(isTroubleEvent(name), true, name);
+    }
+    for (const name of ["outage_started", "worker_killed", "tirion-finished", "night-started", "findings-reused", ""]) {
+      assert.equal(isTroubleEvent(name), false, name);
+    }
+  });
+
+  it("says what a troubled line says happened, from its error, reason, message or detail", () => {
+    const line = (event: string, detail: Record<string, unknown>): NightEvent => ({
+      at: "2026-12-18T02:00:00.000Z",
+      role: "crew",
+      event,
+      detail,
+    });
+    const whats = [
+      line("resumed", { message: "picked up again from step 3 of 6" }),
+      line("outage_failed", { error: " ", detail: "payments did not answer" }),
+      line("outage_failed", { detail: { nested: true }, reason: "the switch was down" }),
+      line("probe-failed", { error: 503 }),
+      line("probe-failed", {}),
+    ].map((event) => problemOfEvent(event).what);
+    assert.deepEqual(whats, [
+      "resumed: picked up again from step 3 of 6",
+      "outage_failed: payments did not answer",
+      "outage_failed: the switch was down",
+      "probe-failed: 503",
+      "probe-failed",
+    ]);
+    assert.deepEqual(problemOfEvent(line("resumed", {})), {
+      source: "events",
+      at: "2026-12-18T02:00:00.000Z",
+      who: "crew",
+      what: "resumed",
+    });
+  });
+
+  it("says which step a resumed night picked up from, and where any other trouble happened", () => {
+    const line = (event: string, detail: Record<string, unknown>): NightEvent => ({ at: "t", role: "crew", event, detail });
+    const whats = [
+      line("resumed", { step: 3, of: 6 }),
+      line("night-restarted", { fromStep: "probe" }),
+      line("resumed", { step_id: "gate", totalSteps: "6" }),
+      line("probe-failed", { step: "probe", detail: "the harness lost its child" }),
+      line("resumed", { step: 3, of: 6, message: "picked up again from step 3 of 6" }),
+      line("resumed", { step: " ", stepId: -1, message: "picked up again" }),
+    ].map((event) => problemOfEvent(event).what);
+    assert.deepEqual(whats, [
+      "resumed from step 3 of 6",
+      "night-restarted from step probe",
+      "resumed from step gate of 6",
+      "probe-failed at step probe: the harness lost its child",
+      "resumed: picked up again from step 3 of 6",
+      "resumed: picked up again",
+    ]);
+  });
+
+  it("gives no time of death without a log, and no hours for a night with no lines", () => {
+    assert.deepEqual(timeOfDeathOf(null), { startedAt: null, endedAt: null, outages: null, workersDied: null });
+    assert.deepEqual(timeOfDeathOf({ path: "log", events: [], unreadableLines: 0 }), {
+      startedAt: null,
+      endedAt: null,
+      outages: 0,
+      workersDied: 0,
+    });
+  });
+});
+
+describe("from the files to the facts", () => {
+  it("asks a human to pick the charge to keep even when the manifest names none", () => {
+    const manifest = fixtureManifest();
+    const reconcile = manifest.entries[1];
+    assert.ok(reconcile !== undefined);
+    const orders = purgatoryOf({ ...manifest, entries: [{ ...reconcile, confirmedSteps: {}, reasons: [] }] });
+    assert.deepEqual(orders, [
+      {
+        orderId: "ord_7",
+        class: "RECONCILE",
+        evidence: "Order ord_7 was charged twice.",
+        check: "decide which charge to keep and approve refunding the others",
+      },
+    ]);
+  });
+
+  it("reports a pull request still in surgery, and ignores rounds SonarQube gave no gate for", () => {
+    const record = fixtureGateRecord();
+    const [first] = record.rounds;
+    assert.ok(first !== undefined);
+    const unjudged = {
+      round: 2,
+      findings: { qualityGate: { status: "NONE" as const, conditions: [] }, issues: [], rules: {}, redCells: [], measures: {} },
+    };
+    const open: GateRecord = { ...record, rounds: [first, unjudged], outcome: undefined };
+    assert.deepEqual(surgeryOf(open), {
+      pr: 12,
+      job: "naive-omega",
+      branch: "night/2026-12-18/naive-omega",
+      rounds: 2,
+      status: "in-progress",
+      reason: null,
+      qualityGate: "ERROR",
+      rulesFixed: [],
+    });
+    assert.deepEqual(surgeryOf({ ...record, rounds: [] }).qualityGate, null);
+    assert.deepEqual(rulesFixed([]), []);
+  });
+
+  it("takes the red cells after from each pull request's last judged round, or none without one", () => {
+    const record = fixtureGateRecord();
+    const [first] = record.rounds;
+    assert.ok(first !== undefined);
+    const matrix = { file: "matrix-2026-12-18.json", latest: false, rows: fixtureMatrixRows() };
+    const inputs = {
+      manifest: { files: [], value: null },
+      matrix: { files: [], value: matrix },
+      resurrection: { files: [], value: null },
+      gate: { files: [], value: [{ ...record, rounds: [first] }] },
+      events: { files: [], value: null },
+    };
+    assert.deepEqual(assembleFacts(FIXTURE_NIGHT, inputs).autopsy?.redAfter, [
+      { job: "naive-omega", point: "after-shipment-before-ack" },
+    ]);
+    const noRounds = { ...inputs, gate: { files: [], value: [{ ...record, rounds: [] }] } };
+    assert.equal(assembleFacts(FIXTURE_NIGHT, noRounds).autopsy?.redAfter, null);
+  });
+
+  it("reports a pull request left to a human and a Tirion run that did not finish", () => {
+    const record = fixtureGateRecord();
+    const [first] = record.rounds;
+    assert.ok(first !== undefined && first.fix?.tirion !== undefined);
+    const stuck: GateRecord = {
+      ...record,
+      rounds: [
+        {
+          ...first,
+          fix: {
+            ...first.fix,
+            attempts: 1,
+            tirion: { ...first.fix.tirion, outcome: { status: "incomplete", reason: "provider_connection_lost" } },
+          },
+        },
+        { round: 2, fix: { promptFile: "p", tirion: { ...first.fix.tirion, outcome: { status: "failed" } } } },
+      ],
+      outcome: { status: "needs-human", round: 3, reason: "still red after 3 rounds" },
+    };
+    assert.deepEqual(
+      gateProblems([stuck]).map((problem) => problem.what),
+      [
+        "pull request #12 needs a human: still red after 3 rounds",
+        "Tirion ended round 1 of pull request #12 incomplete (provider_connection_lost)",
+        "Tirion ended round 2 of pull request #12 failed",
+      ],
+    );
+  });
+
+  it("bills the Gatekeeper's Tirion runs from the log when its records could not be read", () => {
+    const events = fixtureEvents();
+    assert.deepEqual(billOf(null, events), {
+      lines: [
+        { what: "gatekeeper tirion-finished", usd: 0.4213 },
+        { what: "surgeon tirion-finished", usd: 0.25 },
+      ],
+      totalUsd: 0.6713,
+    });
+    const odd: NightEvent[] = [
+      { at: "t", role: "crew", event: "model-call", detail: { cost_usd: 0.000049 } },
+      { at: "t", role: "crew", event: "model-call", detail: { costUsd: -1 } },
+      { at: "t", role: "crew", event: "model-call", detail: { costUsd: "0.1" } },
+    ];
+    assert.deepEqual(billOf([], odd), { lines: [{ what: "crew model-call", usd: 0.000049 }], totalUsd: 0.000049 });
+  });
+});

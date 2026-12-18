@@ -1,0 +1,862 @@
+// The Night Clerk's facts: everything the Morning Report may say about one
+// night, as plain data, read from the files the crew left behind and from
+// nothing else:
+//
+// - the Coroner's manifest, `morning/manifest-<night>.json`;
+// - the crash matrix, `morning/matrix-<night>.json`, else `morning/matrix-latest.json`;
+// - the Resurrector's summary, `morning/resurrect-<night>.json`;
+// - the Gatekeeper's records, `.afterlife/gate/<night>-<pr>.json`;
+// - the night's lines of `runs/night-shift.jsonl`.
+//
+// A file that is missing or unreadable is listed as such in `sources` and in
+// `wentWrong`, and the section that needed it is null, so the report says what
+// it does not know instead of guessing. Nothing is ever invented. The facts
+// stay the same whatever the report looks like: renderers only format them.
+// Only gatherFacts and its loaders read files; everything else here is pure.
+
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { MatrixRow } from "../../chaos/matrix.ts";
+import { errorMessage, isNonNegativeInteger } from "../../services/kit/http.ts";
+import { requireNight, type Manifest, type ManifestEntry } from "../coroner/manifest.ts";
+import { isCoronerClass, type CoronerClass } from "../coroner/rules.ts";
+import type { GateRecord, GateRound, GateStatus, RoundFindings } from "../gatekeeper/gate.ts";
+import { CREW_STATE_DIR } from "../surgeon/git.ts";
+import { isObject } from "../surgeon/support.ts";
+import { compareText, plural, roundUsd, shortPath } from "./text.ts";
+
+/** The night's log, in `runs/`. */
+export const EVENTS_FILE = "night-shift.jsonl";
+/** The crash matrix the Chaos Lab writes when it names no night. */
+export const LATEST_MATRIX_FILE = "matrix-latest.json";
+/** Event names (see eventKey) that mean an outage began. */
+export const OUTAGE_EVENTS: ReadonlySet<string> = new Set(["outage_started"]);
+/** Event names (see eventKey) that mean a worker died. */
+export const WORKER_DEATH_EVENTS: ReadonlySet<string> = new Set(["worker_killed", "worker_died"]);
+/** A word of an event name that means something failed, timed out, was retried or restarted. */
+const TROUBLE_WORDS: ReadonlySet<string> = new Set([
+  "fail",
+  "fails",
+  "failed",
+  "failure",
+  "error",
+  "errors",
+  "timeout",
+  "timed",
+  "retry",
+  "retries",
+  "retried",
+  "retrying",
+  "restart",
+  "restarts",
+  "restarted",
+  "restarting",
+  "resume",
+  "resumed",
+  "resuming",
+  "unavailable",
+  "unreachable",
+  "rejected",
+  "stale",
+  "dead",
+  "lost",
+  "aborted",
+]);
+const TROUBLE_PHRASES: readonly string[] = ["not_reached"];
+/** A word of an event name that means the crew picked a night up again: its step is where it picked up. */
+const RESUME_WORDS: ReadonlySet<string> = new Set([
+  "resume",
+  "resumed",
+  "resuming",
+  "restart",
+  "restarts",
+  "restarted",
+  "restarting",
+]);
+/** The fields of a log line that say what happened, in the order they are read. */
+export const DETAIL_FIELDS: readonly string[] = ["error", "reason", "message", "detail"];
+/** The fields of a log line that name its step, in the order they are read. */
+export const STEP_FIELDS: readonly string[] = ["fromStep", "from_step", "step", "stepId", "step_id"];
+/** The fields of a log line that say how many steps there are. */
+export const STEP_TOTAL_FIELDS: readonly string[] = ["of", "totalSteps", "total_steps", "steps"];
+const MENTIONS_STEP = /\bstep\b/i;
+/** The Gatekeeper logs every Tirion run it pays for; its records already bill them. */
+const GATE_TIRION_EVENT = "tirion_finished";
+/** Tirion's outcome when a run finished its work. */
+const TIRION_COMPLETED = "completed";
+
+export const SOURCES = ["manifest", "matrix", "resurrection", "gate", "events"] as const;
+
+export type SourceName = (typeof SOURCES)[number];
+
+/** Who leaves each source behind, as the report names them. */
+export const SOURCE_AUTHORS: Readonly<Record<SourceName, string>> = {
+  manifest: "coroner",
+  matrix: "chaos-lab",
+  resurrection: "resurrector",
+  gate: "gatekeeper",
+  events: "night-shift",
+};
+
+/** A file the facts were read from, or looked for. */
+export type SourceFile = {
+  source: SourceName;
+  path: string;
+  status: "read" | "missing" | "unreadable";
+  /** Why the file is missing or unreadable. */
+  reason?: string;
+};
+
+/** Where the crew leaves its files. */
+export type FactDirs = { morning: string; gate: string; runs: string };
+
+/** One line of the night's log: who, what and when, and every other field it carried. */
+export type NightEvent = { at: string; role: string; event: string; detail: Record<string, unknown> };
+
+/** When the night began and ended, by its log, and what it cost the shop. Null where the log could not be read. */
+export type TimeOfDeath = {
+  startedAt: string | null;
+  endedAt: string | null;
+  outages: number | null;
+  workersDied: number | null;
+};
+
+/** The Resurrector's summary of the night, as it writes it to `morning/resurrect-<night>.json`. */
+export type ResurrectionFacts = {
+  resurrected: number;
+  /** Orders brought back, by the Coroner's class. */
+  byClass: Record<string, number>;
+  skipped: number;
+  failed: number;
+  deadLettered: number;
+  /** Duplicate charges avoided, in cents. */
+  moneyProtectedCents: number;
+};
+
+export type PurgatoryClass = Extract<CoronerClass, "QUARANTINE" | "RECONCILE">;
+
+/** An order a human must look at. */
+export type PurgatoryOrder = {
+  orderId: string;
+  class: PurgatoryClass;
+  /** The rule reason that decided the class. */
+  evidence: string;
+  /** What a human should check. */
+  check: string;
+};
+
+export type SurgeryStatus = GateStatus | "in-progress";
+
+/** One pull request the Gatekeeper judged. */
+export type SurgeryFacts = {
+  pr: number;
+  job: string;
+  branch: string;
+  /** Quality gate rounds played. */
+  rounds: number;
+  status: SurgeryStatus;
+  reason: string | null;
+  /** The quality gate of the last round SonarQube judged. */
+  qualityGate: string | null;
+  /** SonarQube rules with new issues in an earlier round and none in the last one judged. */
+  rulesFixed: string[];
+};
+
+export type CellRef = { job: string; point: string };
+
+export type AutopsyFacts = {
+  /** The matrix file read. */
+  file: string;
+  /** Whether it is matrix-latest.json, as tonight's matrix was missing. */
+  latest: boolean;
+  cells: number;
+  redBefore: CellRef[];
+  /** Red cells of the Gatekeeper's last judged re-run of each pull request; null when it re-ran none. */
+  redAfter: CellRef[] | null;
+  duplicateChargeCents: number;
+  duplicateShipments: number;
+};
+
+/** Something that failed, timed out, was retried or could not be read. */
+export type Problem = {
+  source: SourceName;
+  /** When, if the source says. */
+  at: string | null;
+  /** Which crew member or role it concerns. */
+  who: string;
+  what: string;
+};
+
+export type CostLine = { what: string; usd: number };
+
+/** Model cost, in dollars, rounded to the micro-dollar; renderers show it to the cent. */
+export type Bill = { lines: CostLine[]; totalUsd: number };
+
+export type NightFacts = {
+  night: string;
+  sources: SourceFile[];
+  timeOfDeath: TimeOfDeath;
+  resurrection: ResurrectionFacts | null;
+  /** Null when the manifest could not be read. */
+  purgatory: PurgatoryOrder[] | null;
+  /** Null when the Gatekeeper's records folder could not be read. */
+  surgery: SurgeryFacts[] | null;
+  /** Null when no crash matrix could be read. */
+  autopsy: AutopsyFacts | null;
+  wentWrong: Problem[];
+  bill: Bill;
+  /** The night's lines of the log, in the order they were written. */
+  events: NightEvent[];
+};
+
+/** What one source gave: its files, and its content when it could be read. */
+export type Loaded<T> = { files: SourceFile[]; value: T | null };
+
+export type MatrixFile = { file: string; latest: boolean; rows: MatrixRow[] };
+
+export type EventLog = { path: string; events: NightEvent[]; unreadableLines: number };
+
+/** What each source gave, before it is reduced to facts. */
+export type NightInputs = {
+  manifest: Loaded<Manifest>;
+  matrix: Loaded<MatrixFile>;
+  resurrection: Loaded<ResurrectionFacts>;
+  gate: Loaded<GateRecord[]>;
+  events: Loaded<EventLog>;
+};
+
+/** A check of a file's content: the value, or why it is not what it should be. */
+export type Parsed<T> = { ok: true; value: T } | { ok: false; reason: string };
+
+/** Where the crew leaves its files under `root`: `morning/`, `.afterlife/gate/` and `runs/`. */
+export function factDirs(root: string = process.cwd()): FactDirs {
+  return { morning: join(root, "morning"), gate: join(root, CREW_STATE_DIR, "gate"), runs: join(root, "runs") };
+}
+
+// ---------------------------------------------------------------------------
+// Checking what the files hold
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isManifestEntry(value: unknown): value is ManifestEntry {
+  return (
+    isObject(value) &&
+    typeof value.orderId === "string" &&
+    isCoronerClass(value.class) &&
+    isStringArray(value.reasons) &&
+    isObject(value.confirmedSteps) &&
+    Object.values(value.confirmedSteps).every(isStringArray) &&
+    Array.isArray(value.evidence) &&
+    typeof value.explanation === "string"
+  );
+}
+
+/** `json` as the Recovery Manifest for `night`. */
+export function checkManifest(json: unknown, night: string): Parsed<Manifest> {
+  if (!isObject(json) || !Array.isArray(json.entries) || !isObject(json.counts) || typeof json.generatedAt !== "string") {
+    return { ok: false, reason: "not a Recovery Manifest" };
+  }
+  if (json.night !== night) {
+    return { ok: false, reason: nightMismatch(json.night) };
+  }
+  if (!json.entries.every(isManifestEntry)) {
+    return { ok: false, reason: "has an entry that is not a manifest entry" };
+  }
+  return { ok: true, value: json as unknown as Manifest };
+}
+
+function nightMismatch(named: unknown): string {
+  return typeof named === "string" ? `written for the night of ${named}` : "names no night";
+}
+
+function isMatrixRow(value: unknown): value is MatrixRow {
+  return (
+    isObject(value) &&
+    typeof value.job === "string" &&
+    typeof value.point === "string" &&
+    typeof value.ok === "boolean" &&
+    typeof value.killed === "boolean" &&
+    Array.isArray(value.invariants) &&
+    typeof value.duplicateChargeCents === "number" &&
+    typeof value.duplicateShipments === "number" &&
+    (value.error === undefined || typeof value.error === "string")
+  );
+}
+
+function matrixRowsOf(json: unknown): unknown {
+  if (Array.isArray(json)) {
+    return json;
+  }
+  return isObject(json) ? json.rows : undefined;
+}
+
+/** The rows of a crash matrix file: a list of rows, or a matrix report holding them in `rows`. */
+export function checkMatrix(json: unknown): Parsed<MatrixRow[]> {
+  const rows = matrixRowsOf(json);
+  if (!Array.isArray(rows) || !rows.every(isMatrixRow)) {
+    return { ok: false, reason: "not crash matrix rows" };
+  }
+  return { ok: true, value: rows };
+}
+
+function classCounts(value: unknown): Record<string, number> | undefined {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const counts: Record<string, number> = {};
+  for (const [name, count] of Object.entries(value)) {
+    if (!isNonNegativeInteger(count)) {
+      return undefined;
+    }
+    counts[name] = count;
+  }
+  return counts;
+}
+
+function count(record: Record<string, unknown>, field: string): number | undefined {
+  const value = record[field];
+  return isNonNegativeInteger(value) ? value : undefined;
+}
+
+/** `json` as the Resurrector's summary, keeping only the fields the report reads. */
+export function checkResurrection(json: unknown): Parsed<ResurrectionFacts> {
+  const notSummary: Parsed<ResurrectionFacts> = { ok: false, reason: "not a Resurrector summary" };
+  if (!isObject(json)) {
+    return notSummary;
+  }
+  const byClass = classCounts(json.byClass);
+  const resurrected = count(json, "resurrected");
+  const skipped = count(json, "skipped");
+  const failed = count(json, "failed");
+  const deadLettered = count(json, "deadLettered");
+  const moneyProtectedCents = count(json, "moneyProtectedCents");
+  if (
+    byClass === undefined ||
+    resurrected === undefined ||
+    skipped === undefined ||
+    failed === undefined ||
+    deadLettered === undefined ||
+    moneyProtectedCents === undefined
+  ) {
+    return notSummary;
+  }
+  return { ok: true, value: { resurrected, byClass, skipped, failed, deadLettered, moneyProtectedCents } };
+}
+
+function isCell(value: unknown): boolean {
+  return isObject(value) && typeof value.job === "string" && typeof value.point === "string";
+}
+
+function isFindings(value: unknown): boolean {
+  if (!isObject(value) || !isObject(value.qualityGate) || typeof value.qualityGate.status !== "string") {
+    return false;
+  }
+  const { issues, redCells } = value;
+  return (
+    Array.isArray(issues) &&
+    issues.every((issue) => isObject(issue) && typeof issue.rule === "string") &&
+    Array.isArray(redCells) &&
+    redCells.every(isCell)
+  );
+}
+
+function isTirionResult(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    typeof value.costUsd === "number" &&
+    isObject(value.outcome) &&
+    typeof value.outcome.status === "string"
+  );
+}
+
+function isFix(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    (value.tirion === undefined || isTirionResult(value.tirion)) &&
+    (value.attempts === undefined || typeof value.attempts === "number")
+  );
+}
+
+function isRound(value: unknown): boolean {
+  return (
+    isObject(value) &&
+    typeof value.round === "number" &&
+    (value.findings === undefined || isFindings(value.findings)) &&
+    (value.fix === undefined || isFix(value.fix))
+  );
+}
+
+function isOutcome(value: unknown): boolean {
+  return isObject(value) && typeof value.status === "string" && typeof value.reason === "string";
+}
+
+/** `json` as the Gatekeeper's record of one pull request on `night`. */
+export function checkGateRecord(json: unknown, night: string): Parsed<GateRecord> {
+  if (
+    !isObject(json) ||
+    typeof json.pr !== "number" ||
+    typeof json.job !== "string" ||
+    typeof json.branch !== "string" ||
+    !Array.isArray(json.rounds) ||
+    !json.rounds.every(isRound) ||
+    (json.outcome !== undefined && !isOutcome(json.outcome))
+  ) {
+    return { ok: false, reason: "not a Gatekeeper record" };
+  }
+  if (json.night !== night) {
+    return { ok: false, reason: nightMismatch(json.night) };
+  }
+  return { ok: true, value: json as unknown as GateRecord };
+}
+
+/** Whether `name` is a Gatekeeper record of `night`: `<night>-<pr>.json`. */
+export function isGateRecordName(name: string, night: string): boolean {
+  return name.startsWith(`${night}-`) && /^\d+\.json$/.test(name.slice(night.length + 1));
+}
+
+// ---------------------------------------------------------------------------
+// The night's log
+
+/** An event name as lower-case words joined by `_`: `Outage-Started` is `outage_started`. */
+export function eventKey(name: string): string {
+  return name
+    .toLowerCase()
+    .split(/[^a-z\d]+/)
+    .filter((word) => word !== "")
+    .join("_");
+}
+
+/** Whether an event's name says something failed, timed out, was retried or restarted. */
+export function isTroubleEvent(name: string): boolean {
+  const key = eventKey(name);
+  return key.split("_").some((word) => TROUBLE_WORDS.has(word)) || TROUBLE_PHRASES.some((phrase) => key.includes(phrase));
+}
+
+/** One line of the log, or undefined when it is not a JSON object with a string `at`, `role` and `event`. */
+export function parseEventLine(line: string): NightEvent | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(json)) {
+    return undefined;
+  }
+  const { at, role, event, ...detail } = json;
+  return typeof at === "string" && typeof role === "string" && typeof event === "string"
+    ? { at, role, event, detail }
+    : undefined;
+}
+
+/** A line that names its night in `night` belongs to that night; any other, to the night of its UTC date. */
+export function isOfNight(event: NightEvent, night: string): boolean {
+  const named = event.detail.night;
+  return typeof named === "string" ? named === night : event.at.startsWith(night);
+}
+
+/** The lines of `night` in the log at `path`, holding `text`, and how many lines of any night could not be read. */
+export function parseEventLog(path: string, text: string, night: string): EventLog {
+  const events: NightEvent[] = [];
+  let unreadableLines = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const event = parseEventLine(line);
+    if (event === undefined) {
+      unreadableLines += 1;
+    } else if (isOfNight(event, night)) {
+      events.push(event);
+    }
+  }
+  return { path, events, unreadableLines };
+}
+
+// ---------------------------------------------------------------------------
+// Reading the files
+
+function failedFile(source: SourceName, path: string, error: unknown, missing: string): SourceFile {
+  const notFound = isObject(error) && error.code === "ENOENT";
+  return notFound
+    ? { source, path, status: "missing", reason: missing }
+    : { source, path, status: "unreadable", reason: errorMessage(error) };
+}
+
+type TextRead = { text: string } | { failed: SourceFile };
+
+async function readSourceText(source: SourceName, path: string): Promise<TextRead> {
+  try {
+    return { text: await readFile(path, "utf8") };
+  } catch (error) {
+    return { failed: failedFile(source, path, error, "no such file") };
+  }
+}
+
+function parseJson(text: string): Parsed<unknown> {
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch (error) {
+    return { ok: false, reason: `not JSON: ${errorMessage(error)}` };
+  }
+}
+
+async function loadJson<T>(source: SourceName, path: string, check: (json: unknown) => Parsed<T>): Promise<Loaded<T>> {
+  const read = await readSourceText(source, path);
+  if ("failed" in read) {
+    return { files: [read.failed], value: null };
+  }
+  const json = parseJson(read.text);
+  const parsed = json.ok ? check(json.value) : json;
+  if (!parsed.ok) {
+    return { files: [{ source, path, status: "unreadable", reason: parsed.reason }], value: null };
+  }
+  return { files: [{ source, path, status: "read" }], value: parsed.value };
+}
+
+function matrixOf(loaded: Loaded<MatrixRow[]>, file: string, latest: boolean): Loaded<MatrixFile> {
+  return { files: loaded.files, value: loaded.value === null ? null : { file, latest, rows: loaded.value } };
+}
+
+async function loadMatrix(night: string, morning: string): Promise<Loaded<MatrixFile>> {
+  const file = `matrix-${night}.json`;
+  const tonight = await loadJson("matrix", join(morning, file), checkMatrix);
+  if (tonight.files.at(0)?.status !== "missing") {
+    return matrixOf(tonight, file, false);
+  }
+  const latest = await loadJson("matrix", join(morning, LATEST_MATRIX_FILE), checkMatrix);
+  if (latest.files.at(0)?.status === "missing") {
+    const reason = `no such file, nor ${LATEST_MATRIX_FILE}`;
+    return { files: [{ source: "matrix", path: join(morning, file), status: "missing", reason }], value: null };
+  }
+  return matrixOf(latest, LATEST_MATRIX_FILE, true);
+}
+
+async function loadGates(night: string, dir: string): Promise<Loaded<GateRecord[]>> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (error) {
+    return { files: [failedFile("gate", dir, error, "no such folder")], value: null };
+  }
+  const files: SourceFile[] = [];
+  const records: GateRecord[] = [];
+  for (const name of names.filter((entry) => isGateRecordName(entry, night)).sort(compareText)) {
+    const loaded = await loadJson("gate", join(dir, name), (json) => checkGateRecord(json, night));
+    files.push(...loaded.files);
+    if (loaded.value !== null) {
+      records.push(loaded.value);
+    }
+  }
+  return { files, value: records.sort((a, b) => a.pr - b.pr) };
+}
+
+async function loadEvents(night: string, path: string): Promise<Loaded<EventLog>> {
+  const read = await readSourceText("events", path);
+  if ("failed" in read) {
+    return { files: [read.failed], value: null };
+  }
+  return { files: [{ source: "events", path, status: "read" }], value: parseEventLog(path, read.text, night) };
+}
+
+/**
+ * The facts of `night`, read from the files under `dirs` (by default the
+ * crew's folders in the current directory). Never throws for a missing or
+ * unreadable file: it is recorded, and the report says so.
+ */
+export async function gatherFacts(night: string, dirs: FactDirs = factDirs()): Promise<NightFacts> {
+  requireNight(night);
+  const inputs: NightInputs = {
+    manifest: await loadJson("manifest", join(dirs.morning, `manifest-${night}.json`), (json) =>
+      checkManifest(json, night),
+    ),
+    matrix: await loadMatrix(night, dirs.morning),
+    resurrection: await loadJson("resurrection", join(dirs.morning, `resurrect-${night}.json`), checkResurrection),
+    gate: await loadGates(night, dirs.gate),
+    events: await loadEvents(night, join(dirs.runs, EVENTS_FILE)),
+  };
+  return assembleFacts(night, inputs);
+}
+
+// ---------------------------------------------------------------------------
+// From the files to the facts
+
+function countEvents(events: readonly NightEvent[], names: ReadonlySet<string>): number {
+  return events.filter((event) => names.has(eventKey(event.event))).length;
+}
+
+/** When the night began and ended, how many outages it had and how many workers died; null without a log. */
+export function timeOfDeathOf(log: EventLog | null): TimeOfDeath {
+  if (log === null) {
+    return { startedAt: null, endedAt: null, outages: null, workersDied: null };
+  }
+  const times = log.events.map((event) => event.at).sort(compareText);
+  return {
+    startedAt: times.at(0) ?? null,
+    endedAt: times.at(-1) ?? null,
+    outages: countEvents(log.events, OUTAGE_EVENTS),
+    workersDied: countEvents(log.events, WORKER_DEATH_EVENTS),
+  };
+}
+
+type PurgatoryEntry = ManifestEntry & { class: PurgatoryClass };
+
+function isPurgatoryEntry(entry: ManifestEntry): entry is PurgatoryEntry {
+  return entry.class === "QUARANTINE" || entry.class === "RECONCILE";
+}
+
+function checkFor(entry: PurgatoryEntry): string {
+  if (entry.class === "QUARANTINE") {
+    return "look up the order's charges, stock and shipment by hand; the crew will not touch it";
+  }
+  const charges = entry.confirmedSteps.charge ?? [];
+  return charges.length === 0
+    ? "decide which charge to keep and approve refunding the others"
+    : `decide which of ${charges.join(", ")} to keep and approve refunding the others`;
+}
+
+/** Every quarantined or reconcile order in the manifest, with the reason that decided it and what to check. */
+export function purgatoryOf(manifest: Manifest): PurgatoryOrder[] {
+  return manifest.entries.filter(isPurgatoryEntry).map((entry) => ({
+    orderId: entry.orderId,
+    class: entry.class,
+    evidence: entry.reasons.at(0) ?? entry.explanation,
+    check: checkFor(entry),
+  }));
+}
+
+/** A round SonarQube judged: it has findings and a quality gate other than NONE, so the matrix was re-run. */
+export type JudgedRound = GateRound & { findings: RoundFindings };
+
+function isJudged(round: GateRound): round is JudgedRound {
+  return round.findings !== undefined && round.findings.qualityGate.status !== "NONE";
+}
+
+/** Rules with new issues in an earlier judged round and none in the last one, in order. */
+export function rulesFixed(judged: readonly JudgedRound[]): string[] {
+  const last = judged.at(-1);
+  if (last === undefined) {
+    return [];
+  }
+  const open = new Set(last.findings.issues.map((issue) => issue.rule));
+  const before = judged.slice(0, -1).flatMap((round) => round.findings.issues.map((issue) => issue.rule));
+  return [...new Set(before)].filter((rule) => !open.has(rule)).sort(compareText);
+}
+
+/** One pull request as the Gatekeeper recorded it. */
+export function surgeryOf(record: GateRecord): SurgeryFacts {
+  const judged = record.rounds.filter(isJudged);
+  return {
+    pr: record.pr,
+    job: record.job,
+    branch: record.branch,
+    rounds: record.rounds.length,
+    status: record.outcome?.status ?? "in-progress",
+    reason: record.outcome?.reason ?? null,
+    qualityGate: judged.at(-1)?.findings.qualityGate.status ?? null,
+    rulesFixed: rulesFixed(judged),
+  };
+}
+
+function cellOf(row: { job: string; point: string }): CellRef {
+  return { job: row.job, point: row.point };
+}
+
+function redAfterOf(gates: readonly GateRecord[]): CellRef[] | null {
+  const lastJudged = gates.flatMap((record) => record.rounds.filter(isJudged).slice(-1));
+  return lastJudged.length === 0 ? null : lastJudged.flatMap((round) => round.findings.redCells.map(cellOf));
+}
+
+/** The crash matrix in numbers, with the red cells before and after the Gatekeeper's re-runs. */
+export function autopsyOf(matrix: MatrixFile, gates: readonly GateRecord[]): AutopsyFacts {
+  return {
+    file: matrix.file,
+    latest: matrix.latest,
+    cells: matrix.rows.length,
+    redBefore: matrix.rows.filter((row) => !row.ok).map(cellOf),
+    redAfter: redAfterOf(gates),
+    duplicateChargeCents: matrix.rows.reduce((sum, row) => sum + row.duplicateChargeCents, 0),
+    duplicateShipments: matrix.rows.reduce((sum, row) => sum + row.duplicateShipments, 0),
+  };
+}
+
+function sourceProblems(files: readonly SourceFile[]): Problem[] {
+  return files.flatMap((file): Problem[] => {
+    if (file.status === "read") {
+      return [];
+    }
+    const why = file.reason === undefined ? "" : `: ${file.reason}`;
+    return [{ source: file.source, at: null, who: SOURCE_AUTHORS[file.source], what: `${shortPath(file.path)} is ${file.status}${why}` }];
+  });
+}
+
+function matrixProblems(matrix: MatrixFile | null): Problem[] {
+  return (matrix?.rows ?? []).flatMap((row): Problem[] =>
+    row.error === undefined
+      ? []
+      : [{ source: "matrix", at: null, who: SOURCE_AUTHORS.matrix, what: `${row.job} at ${row.point} could not run: ${row.error}` }],
+  );
+}
+
+function resurrectorProblem(what: string): Problem {
+  return { source: "resurrection", at: null, who: SOURCE_AUTHORS.resurrection, what };
+}
+
+function resurrectionProblems(summary: ResurrectionFacts | null): Problem[] {
+  const problems: Problem[] = [];
+  if (summary !== null && summary.failed > 0) {
+    problems.push(resurrectorProblem(`${plural(summary.failed, "order", "orders")} failed to resurrect`));
+  }
+  if (summary !== null && summary.deadLettered > 0) {
+    const jobs = plural(summary.deadLettered, "recovery job", "recovery jobs");
+    problems.push(resurrectorProblem(`${jobs} landed on the dead-letter list`));
+  }
+  return problems;
+}
+
+function gatekeeperProblem(what: string): Problem {
+  return { source: "gate", at: null, who: SOURCE_AUTHORS.gate, what };
+}
+
+function roundProblems(pr: number, round: GateRound): Problem[] {
+  const problems: Problem[] = [];
+  const attempts = round.fix?.attempts;
+  if (attempts !== undefined && attempts > 1) {
+    problems.push(gatekeeperProblem(`Tirion needed ${attempts} attempts in round ${round.round} of pull request #${pr}`));
+  }
+  const outcome = round.fix?.tirion?.outcome;
+  if (outcome !== undefined && outcome.status !== TIRION_COMPLETED) {
+    const why = outcome.reason === undefined ? "" : ` (${outcome.reason})`;
+    problems.push(gatekeeperProblem(`Tirion ended round ${round.round} of pull request #${pr} ${outcome.status}${why}`));
+  }
+  return problems;
+}
+
+/** What went wrong in the Gatekeeper's records: a pull request left to a human, and Tirion runs that were retried or did not finish. */
+export function gateProblems(records: readonly GateRecord[]): Problem[] {
+  return records.flatMap((record) => {
+    const outcome =
+      record.outcome?.status === "needs-human"
+        ? [gatekeeperProblem(`pull request #${record.pr} needs a human: ${record.outcome.reason}`)]
+        : [];
+    return [...outcome, ...record.rounds.flatMap((round) => roundProblems(record.pr, round))];
+  });
+}
+
+/** The first of `fields` the line carries as non-blank text or a whole number, as text. */
+function fieldText(event: NightEvent, fields: readonly string[]): string | undefined {
+  for (const field of fields) {
+    const value = event.detail[field];
+    if (typeof value === "string" && value.trim() !== "") {
+      return value.trim();
+    }
+    if (isNonNegativeInteger(value)) {
+      return String(value);
+    }
+  }
+  return undefined;
+}
+
+function isResumeEvent(name: string): boolean {
+  return eventKey(name)
+    .split("_")
+    .some((word) => RESUME_WORDS.has(word));
+}
+
+/** Where in the night's steps a line happened: `from step 3 of 6` for a resume, `at step probe` for anything else. */
+export function stepPhrase(event: NightEvent): string | undefined {
+  const step = fieldText(event, STEP_FIELDS);
+  if (step === undefined) {
+    return undefined;
+  }
+  const total = fieldText(event, STEP_TOTAL_FIELDS);
+  const of = total === undefined ? "" : ` of ${total}`;
+  return `${isResumeEvent(event.event) ? "from" : "at"} step ${step}${of}`;
+}
+
+/**
+ * A line of the log that failed, timed out, was retried or restarted, as
+ * "What went wrong" lists it: its event, the step it names (unless its text
+ * already names one) and what it says happened.
+ */
+export function problemOfEvent(event: NightEvent): Problem {
+  const detail = fieldText(event, DETAIL_FIELDS);
+  const step = detail !== undefined && MENTIONS_STEP.test(detail) ? undefined : stepPhrase(event);
+  const head = step === undefined ? event.event : `${event.event} ${step}`;
+  return { source: "events", at: event.at, who: event.role, what: detail === undefined ? head : `${head}: ${detail}` };
+}
+
+function eventProblems(log: EventLog | null): Problem[] {
+  if (log === null) {
+    return [];
+  }
+  const problems = log.events.filter((event) => isTroubleEvent(event.event)).map(problemOfEvent);
+  if (log.unreadableLines > 0) {
+    const lines = plural(log.unreadableLines, "line", "lines");
+    problems.push({
+      source: "events",
+      at: null,
+      who: SOURCE_AUTHORS.events,
+      what: `${lines} of ${shortPath(log.path)} could not be read`,
+    });
+  }
+  return problems;
+}
+
+function tirionCosts(record: GateRecord): CostLine[] {
+  return record.rounds.flatMap((round): CostLine[] => {
+    const tirion = round.fix?.tirion;
+    return tirion === undefined
+      ? []
+      : [{ what: `Tirion, pull request #${record.pr} round ${round.round}`, usd: roundUsd(tirion.costUsd) }];
+  });
+}
+
+function eventCost(event: NightEvent, gatesRead: boolean): CostLine[] {
+  const amount = event.detail.costUsd ?? event.detail.cost_usd;
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
+    return [];
+  }
+  const billedByGate = gatesRead && eventKey(event.role) === "gatekeeper" && eventKey(event.event) === GATE_TIRION_EVENT;
+  return billedByGate ? [] : [{ what: `${event.role} ${event.event}`, usd: roundUsd(amount) }];
+}
+
+/**
+ * Model cost: every Tirion run in the Gatekeeper's records, and every line of
+ * the log that carries a `costUsd` (or `cost_usd`). The Gatekeeper's own
+ * `tirion-finished` lines are left out when its records were read, as the
+ * records already bill those runs.
+ */
+export function billOf(gates: readonly GateRecord[] | null, events: readonly NightEvent[]): Bill {
+  const lines = [...(gates ?? []).flatMap(tirionCosts), ...events.flatMap((event) => eventCost(event, gates !== null))];
+  return { lines, totalUsd: roundUsd(lines.reduce((sum, line) => sum + line.usd, 0)) };
+}
+
+/** Reduce what the files held to the night's facts. Pure. */
+export function assembleFacts(night: string, inputs: NightInputs): NightFacts {
+  const sources = SOURCES.flatMap((source) => inputs[source].files);
+  const log = inputs.events.value;
+  const gates = inputs.gate.value;
+  const manifest = inputs.manifest.value;
+  const matrix = inputs.matrix.value;
+  return {
+    night,
+    sources,
+    timeOfDeath: timeOfDeathOf(log),
+    resurrection: inputs.resurrection.value,
+    purgatory: manifest === null ? null : purgatoryOf(manifest),
+    surgery: gates === null ? null : gates.map(surgeryOf),
+    autopsy: matrix === null ? null : autopsyOf(matrix, gates ?? []),
+    wentWrong: [
+      ...sourceProblems(sources),
+      ...matrixProblems(matrix),
+      ...resurrectionProblems(inputs.resurrection.value),
+      ...gateProblems(gates ?? []),
+      ...eventProblems(log),
+    ],
+    bill: billOf(gates, log?.events ?? []),
+    events: log?.events ?? [],
+  };
+}
