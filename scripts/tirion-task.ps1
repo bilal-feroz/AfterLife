@@ -16,6 +16,8 @@ param(
   [Parameter(Mandatory = $true)][string]$Task,
   [string]$Prompt = '',
   [int]$TimeoutSeconds = 3600,
+  # Send -Prompt to the same session as review notes instead of starting the spec again.
+  [switch]$FollowUp,
   # A folder holding node.exe 22.18 or later, put first on PATH for Tirion's shell.
   [string]$NodeDir = $env:AFTERLIFE_NODE_DIR
 )
@@ -35,13 +37,31 @@ $bin = if ($tirion) { $tirion.Source } else { Join-Path $env:LOCALAPPDATA 'Progr
 
 $logDir = Join-Path $root 'docs/build-log'
 New-Item -ItemType Directory -Force $logDir | Out-Null
-$result = Join-Path $logDir "$Task.json"
 $sessionId = "build-$Task".ToLower()
 
-$instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. Run npm test before you finish. $Prompt"
+if ($FollowUp) {
+  # A review round: the same Tirion session gets the reviewer's notes and fixes its own work.
+  $instruction = "Review notes on your work for docs/tasks/$Task.md. Fix every point, keep AGENTS.md, and run npm test and npm run typecheck before you finish. $Prompt"
+  $result = Join-Path $logDir ("$Task.review-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+} else {
+  $instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. Run npm test and npm run typecheck before you finish. $Prompt"
+  $result = Join-Path $logDir "$Task.json"
+}
 
-& $bin --cd $root --prompt $instruction --format result-json --access workspace --allow-network=registry.npmjs.org `
-  --session-id $sessionId --resume-existing --timeout $TimeoutSeconds | Set-Content -Encoding utf8 $result
+# The OS shell sandbox is off because on Windows it stops node's test runner from starting
+# its child processes. Network stays limited to the npm registry.
+& $bin --cd $root --prompt $instruction --format result-json --access workspace --shell-sandbox off `
+  --allow-network=registry.npmjs.org --session-id $sessionId --resume-existing --timeout $TimeoutSeconds |
+  Set-Content -Encoding utf8 $result
+$exitCode = $LASTEXITCODE
 
-Write-Host "Tirion finished $Task with exit code $LASTEXITCODE. Receipt: $result"
-exit $LASTEXITCODE
+# Keep a readable copy of the whole session next to the receipt.
+$session = (Get-Content -Raw $result | ConvertFrom-Json).session_id
+if ($session) {
+  $html = [System.IO.Path]::ChangeExtension($result, '.html')
+  & $bin sessions export $session --html --no-tool-outputs --output $html | Out-Null
+  Remove-Item -Recurse -Force "$html.atif" -ErrorAction SilentlyContinue
+}
+
+Write-Host "Tirion finished $Task with exit code $exitCode. Receipt: $result"
+exit $exitCode
