@@ -1,0 +1,683 @@
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CRASH_POINT_ENV } from "./chaos/crashpoints.ts";
+import { nightLogPaths } from "./crew/log.ts";
+import { NIGHT_CRASH_ENV } from "./crew/night.ts";
+import type { LogEntry } from "./services/kit/http.ts";
+import { waitFor } from "./services/kit/testing.ts";
+import { startShopFixture } from "./shop/testing.ts";
+import {
+  chaosLineHandler,
+  chaosRouter,
+  childLogPath,
+  DEFAULT_RESTART_CAP_MS,
+  DEFAULT_RESTART_MS,
+  DEFAULT_STOP_GRACE_MS,
+  durationText,
+  exitText,
+  failuresAfter,
+  HEALTHY_AFTER_MS,
+  killProcessTree,
+  nightShiftChildren,
+  nightShiftConfigFromEnv,
+  nightShiftLog,
+  parseJsonLine,
+  politeStopSignal,
+  requireFixedBasePort,
+  restartDelayMs,
+  restartPolicyFromEnv,
+  ROOT,
+  runNightShift,
+  serviceUrlsAt,
+  startChild,
+  startedLine,
+  startMessage,
+  waitForServices,
+  type ChildSpec,
+  type RestartPolicy,
+  type ShiftLog,
+} from "./night-shift.ts";
+
+const HASH = "0123456789abcdef".repeat(4);
+const OTHER_HASH = "fedcba9876543210".repeat(4);
+
+type LogRecord = { at: string; night: string; role: string; event: string; message: string; [key: string]: unknown };
+
+/** The night's log lines in `runsDir`, oldest first; none when there is no log yet. */
+function nightRecords(runsDir: string): LogRecord[] {
+  const path = nightLogPaths(runsDir).json;
+  if (!existsSync(path)) {
+    return [];
+  }
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as LogRecord);
+}
+
+function readIfThere(path: string): string {
+  return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
+
+/** Our environment, minus the test runner's context, for the stub children. */
+function stubEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  return env;
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+describe("restarts", () => {
+  const policy: RestartPolicy = { baseMs: 1000, capMs: 60_000, healthyAfterMs: 60_000 };
+
+  it("waits the base time, doubles it for every quick death in a row, and stops at the cap", () => {
+    let failures = 0;
+    const waits: number[] = [];
+    for (let death = 0; death < 8; death += 1) {
+      failures = failuresAfter(failures, 10, policy);
+      waits.push(restartDelayMs(failures, policy));
+    }
+    assert.deepEqual(waits, [1000, 2000, 4000, 8000, 16_000, 32_000, 60_000, 60_000]);
+    assert.equal(restartDelayMs(10_000, policy), 60_000, "no overflow, however many deaths");
+  });
+
+  it("starts the count again after a child ran healthily", () => {
+    assert.equal(failuresAfter(5, 60_000, policy), 1);
+    assert.equal(restartDelayMs(failuresAfter(5, 60_000, policy), policy), 1000);
+    assert.equal(failuresAfter(5, 59_999, policy), 6);
+  });
+
+  it("reads the backoff from the environment and refuses zero", () => {
+    assert.deepEqual(restartPolicyFromEnv({}), {
+      baseMs: DEFAULT_RESTART_MS,
+      capMs: DEFAULT_RESTART_CAP_MS,
+      healthyAfterMs: HEALTHY_AFTER_MS,
+    });
+    assert.deepEqual(restartPolicyFromEnv({ NIGHT_SHIFT_RESTART_MS: "250", NIGHT_SHIFT_RESTART_CAP_MS: "4000" }), {
+      baseMs: 250,
+      capMs: 4000,
+      healthyAfterMs: HEALTHY_AFTER_MS,
+    });
+    assert.throws(() => restartPolicyFromEnv({ NIGHT_SHIFT_RESTART_MS: "0" }), RangeError);
+    assert.throws(() => restartPolicyFromEnv({ NIGHT_SHIFT_RESTART_CAP_MS: "soon" }), RangeError);
+  });
+});
+
+describe("night-shift's settings", () => {
+  const root = join(tmpdir(), "afterlife-night-shift-settings");
+
+  it("defaults to the services on 4100 to 4103, one shop database under .afterlife, and a keyless crew", () => {
+    const config = nightShiftConfigFromEnv({}, root);
+    assert.equal(config.mode, "keyless");
+    assert.equal(config.shopDb, join(root, ".afterlife", "shop.db"));
+    assert.equal(config.servicesDataDir, join(root, ".afterlife", "services"));
+    assert.equal(config.basePort, 4100);
+    assert.deepEqual(config.urls, {
+      payments: "http://127.0.0.1:4100",
+      inventory: "http://127.0.0.1:4101",
+      shipping: "http://127.0.0.1:4102",
+      mail: "http://127.0.0.1:4103",
+    });
+    assert.equal(config.runsDir, join(root, "runs"));
+    assert.equal(config.timeZone, "UTC");
+    assert.equal(config.graceMs, DEFAULT_STOP_GRACE_MS);
+  });
+
+  it("takes paths from the root, and the mode, the ports, the zone and the grace time from the environment", () => {
+    const config = nightShiftConfigFromEnv(
+      {
+        SHOP_DB: join("data", "shop.db"),
+        SERVICES_BASE_PORT: "5200",
+        SERVICES_DATA_DIR: "svc",
+        AFTERLIFE_LIVE: "1",
+        AFTERLIFE_TZ: "Asia/Kolkata",
+        NIGHT_SHIFT_STOP_GRACE_MS: "500",
+      },
+      root,
+    );
+    assert.equal(config.mode, "live");
+    assert.equal(config.shopDb, join(root, "data", "shop.db"));
+    assert.equal(config.servicesDataDir, join(root, "svc"));
+    assert.equal(config.urls.mail, "http://127.0.0.1:5203");
+    assert.equal(config.timeZone, "Asia/Kolkata");
+    assert.equal(config.graceMs, 500);
+    assert.deepEqual(serviceUrlsAt(7000), {
+      payments: "http://127.0.0.1:7000",
+      inventory: "http://127.0.0.1:7001",
+      shipping: "http://127.0.0.1:7002",
+      mail: "http://127.0.0.1:7003",
+    });
+  });
+
+  it("refuses a free port for the services, a port with no room after it, a bad mode and a bad zone", () => {
+    assert.throws(() => nightShiftConfigFromEnv({ SERVICES_BASE_PORT: "0" }, root), /fixed port/);
+    assert.throws(() => requireFixedBasePort(65_533), RangeError);
+    assert.equal(requireFixedBasePort(65_532), 65_532);
+    assert.throws(() => nightShiftConfigFromEnv({ AFTERLIFE_LIVE: "maybe" }, root), RangeError);
+    assert.throws(() => nightShiftConfigFromEnv({ AFTERLIFE_TZ: "Mars/Olympus_Mons" }, root), /AFTERLIFE_TZ/);
+  });
+
+  it("starts the services, the traffic, the outage generator and the crew, sharing one database and the services' URLs", () => {
+    const config = nightShiftConfigFromEnv({}, ROOT);
+    const onChaosLine = (): void => undefined;
+    const env = {
+      ORDERS_PER_MINUTE: "9",
+      [CRASH_POINT_ENV]: "after-charge",
+      [NIGHT_CRASH_ENV]: "after-sweep",
+      NODE_TEST_CONTEXT: "child-v8",
+      PAYMENTS_URL: "http://127.0.0.1:1",
+    };
+    const children = nightShiftChildren(config, env, onChaosLine);
+    assert.deepEqual(
+      children.map((child) => child.name),
+      ["services", "traffic", "outage", "crew"],
+    );
+    for (const child of children) {
+      assert.ok(existsSync(child.args[0]), `${child.args[0]} exists`);
+      assert.equal(child.cwd, ROOT);
+      assert.equal(child.env.SHOP_DB, config.shopDb);
+      assert.equal(child.env.PAYMENTS_URL, "http://127.0.0.1:4100", "night-shift's own services win");
+      assert.equal(child.env.MAIL_URL, "http://127.0.0.1:4103");
+      assert.equal(child.env.SERVICES_BASE_PORT, "4100");
+      assert.equal(child.env.SERVICES_DATA_DIR, config.servicesDataDir);
+      assert.equal(child.env.ORDERS_PER_MINUTE, "9");
+      for (const dropped of [CRASH_POINT_ENV, NIGHT_CRASH_ENV, "NODE_TEST_CONTEXT"]) {
+        assert.equal(Object.hasOwn(child.env, dropped), false, `${child.name} gets no ${dropped}`);
+      }
+    }
+    assert.equal(typeof children[0].ready, "function", "the others wait for the services");
+    assert.equal(children[2].onLine, onChaosLine, "the outage generator's lines are routed");
+    assert.equal(children[3].onLine, undefined);
+    assert.equal(
+      startMessage("keyless", children),
+      "the night shift starts, keyless: the services, the traffic, the outage generator and the crew; each one's output goes to runs/<name>.log",
+    );
+    const line = startedLine(config, children);
+    assert.equal(line.event, "night_shift_started");
+    assert.equal(line.night_log, join(config.runsDir, "night-shift.log"));
+    assert.equal(line.night_events, join(config.runsDir, "night-shift.jsonl"));
+    assert.deepEqual(line.child_logs, {
+      services: join(config.runsDir, "services.log"),
+      traffic: join(config.runsDir, "traffic.log"),
+      outage: join(config.runsDir, "outage.log"),
+      crew: join(config.runsDir, "crew.log"),
+    });
+  });
+});
+
+describe("night-shift's words", () => {
+  it("says how a child ended and how long things took", () => {
+    assert.equal(exitText({ code: 1, signal: null }), "exit code 1");
+    assert.equal(exitText({ code: null, signal: "SIGKILL" }), "signal SIGKILL");
+    assert.equal(exitText({ code: null, signal: null }), "no exit status");
+    assert.equal(durationText(250), "250 ms");
+    assert.equal(durationText(1500), "1.5 s");
+    assert.equal(durationText(90_000), "1.5 min");
+    assert.equal(durationText(600_000), "10 min");
+    assert.equal(durationText(45 * 60_000), "45 min");
+  });
+
+  it("reads a JSON object from a line, and nothing from anything else", () => {
+    assert.deepEqual(parseJsonLine('{"event":"tick","ran":2}'), { event: "tick", ran: 2 });
+    assert.equal(parseJsonLine("[1, 2]"), undefined);
+    assert.equal(parseJsonLine("Warning: something"), undefined);
+  });
+
+  it("writes each line of the night's log to the night of its own time", () => {
+    const dir = mkdtempSync(join(tmpdir(), "afterlife-night-shift-log-"));
+    try {
+      const shift = nightShiftLog(dir, "UTC", () => "2026-12-19T03:04:05.000Z");
+      shift("night-shift", "child_died", "the crew died (exit code 1) after 2 s", { child: "crew", exit_code: 1 });
+      const [record] = nightRecords(dir);
+      assert.deepEqual(record, {
+        at: "2026-12-19T03:04:05.000Z",
+        night: "2026-12-19",
+        role: "night-shift",
+        event: "child_died",
+        message: "the crew died (exit code 1) after 2 s",
+        child: "crew",
+        exit_code: 1,
+      });
+      assert.equal(readFileSync(nightLogPaths(dir).text, "utf8"), "03:04:05  night-shift  the crew died (exit code 1) after 2 s\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("the outage generator's lines in the night's log", () => {
+  it("routes the six outage events with a readable message, the order id, the plan hash and the crash point", () => {
+    const route = chaosRouter();
+    assert.equal(route({ service: "outage-generator", event: "outage_scheduled", outage: 0, plan_hash: HASH }), undefined);
+    assert.equal(route({ service: "legacy-worker", event: "order_finished", order_id: "ord-1" }), undefined);
+
+    assert.deepEqual(
+      route({
+        event: "outage_started",
+        outage: 0,
+        plan_hash: HASH,
+        plan: { jobId: "legacy", point: "after-charge", seed: 5 },
+        disruption: { kind: "search-lag", durationMs: 600_000, searchLagMs: 1_200_000 },
+        order_id: "ord-1",
+      }),
+      {
+        event: "outage_started",
+        message:
+          "outage: a legacy worker takes order ord-1, to be SIGKILLed at after-charge (plan 0123456789ab); then payment search falls 20 min behind for 10 min",
+        details: { source: "outage-generator", outage: 0, order_id: "ord-1", plan_hash: HASH, point: "after-charge" },
+      },
+    );
+    assert.deepEqual(
+      route({
+        event: "worker_killed",
+        outage: 0,
+        plan_hash: HASH,
+        order_id: "ord-1",
+        point: "after-charge",
+        pid: 4242,
+        exit_code: null,
+        exit_signal: "SIGKILL",
+      }),
+      {
+        event: "worker_killed",
+        message: "SIGKILLed legacy worker 4242 at after-charge, mid-job on order ord-1 (plan 0123456789ab)",
+        details: { source: "outage-generator", outage: 0, order_id: "ord-1", plan_hash: HASH, pid: 4242, point: "after-charge" },
+      },
+    );
+    assert.deepEqual(
+      route({ event: "order_stuck", outage: 0, plan_hash: HASH, order_id: "ord-1", status: "PROCESSING", killed: true }),
+      {
+        event: "order_stuck",
+        message: "order ord-1 is stuck in PROCESSING after the kill at after-charge (plan 0123456789ab)",
+        details: {
+          source: "outage-generator",
+          outage: 0,
+          order_id: "ord-1",
+          plan_hash: HASH,
+          status: "PROCESSING",
+          killed: true,
+          point: "after-charge",
+        },
+      },
+      "the crash point is remembered from the outage's first line",
+    );
+    const picked = route({ event: "double_picked", outage: 1, plan_hash: OTHER_HASH, order_id: "ord-2", status: "DONE", killed: true });
+    assert.equal(
+      picked?.message,
+      "order ord-2 was picked by two legacy workers at once; the other one ended it DONE (plan fedcba987654)",
+    );
+    assert.equal(picked?.details.point, undefined, "no crash point is made up");
+    assert.equal(picked?.details.order_id, "ord-2");
+  });
+
+  it("says what each disruption did to the payment service", () => {
+    const route = chaosRouter();
+    route({ event: "outage_started", outage: 0, plan_hash: HASH, plan: { point: "after-email" }, order_id: "ord-1" });
+    const down = route({
+      event: "disruption_started",
+      outage: 0,
+      plan_hash: HASH,
+      kind: "payments-down",
+      duration_ms: 600_000,
+      payments: { down: true, search_lag_ms: 2000 },
+    });
+    assert.equal(down?.message, "the payment service is down for 10 min (plan 0123456789ab)");
+    assert.deepEqual(down?.details, {
+      source: "outage-generator",
+      outage: 0,
+      plan_hash: HASH,
+      kind: "payments-down",
+      duration_ms: 600_000,
+      point: "after-email",
+      search_lag_ms: 2000,
+    });
+    const lag = route({
+      event: "disruption_started",
+      plan_hash: HASH,
+      kind: "search-lag",
+      duration_ms: 600_000,
+      payments: { down: false, search_lag_ms: 1_200_000 },
+    });
+    assert.equal(lag?.message, "payment search lags 20 min behind for 10 min (plan 0123456789ab)");
+    const back = route({ event: "payments_restored", plan_hash: HASH, kind: "search-lag", payments: { down: false, search_lag_ms: 2000 } });
+    assert.equal(back?.message, "the payment service is back: up, search lag 2 s (plan 0123456789ab)");
+    const startup = route({ event: "payments_restored", reason: "startup", payments: { down: false, search_lag_ms: 2000 } });
+    assert.equal(startup?.message, "the payment service is up, search lag 2 s (startup)");
+    assert.equal(startup?.details.reason, "startup");
+    const down2 = route({ event: "outage_started", plan_hash: OTHER_HASH, plan: { point: "after-reserve" }, disruption: { kind: "payments-down", durationMs: 60_000 } });
+    assert.equal(
+      down2?.message,
+      "outage: a legacy worker takes order (order unknown), to be SIGKILLed at after-reserve (plan fedcba987654); then the payment service goes down for 1 min",
+    );
+  });
+
+  it("hands only the routed lines of the generator's stdout to the night's log, with role chaos", () => {
+    const written: { role: string; event: string; message: string; details?: Record<string, unknown> }[] = [];
+    const shift: ShiftLog = (role, event, message, details) => {
+      written.push({ role, event, message, details });
+    };
+    const handle = chaosLineHandler(shift);
+    handle("not JSON at all");
+    handle(JSON.stringify({ event: "outage_scheduled", plan_hash: HASH }));
+    handle(JSON.stringify({ event: "order_stuck", plan_hash: HASH, order_id: "ord-9", status: "PROCESSING" }));
+    assert.deepEqual(
+      written.map((line) => [line.role, line.event, line.details?.order_id]),
+      [["chaos", "order_stuck", "ord-9"]],
+    );
+  });
+});
+
+/** Stub children, written as plain `.mjs` scripts so they start fast. */
+const STUBS = {
+  // Counts its runs in a file; dies with exit code 3 for the first `dieTimes`, then stays up until SIGTERM.
+  flaky: `import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const [counter, dieTimes] = process.argv.slice(2);
+const run = (existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0) + 1;
+writeFileSync(counter, String(run));
+process.stdout.write("run " + run + " on stdout\\n");
+process.stderr.write("run " + run + " on stderr\\n");
+if (run <= Number(dieTimes)) {
+  process.exitCode = 3;
+} else {
+  process.on("SIGTERM", () => process.exit(0));
+  setInterval(() => {}, 1000);
+}
+`,
+  // Prints the file it is given, then stays up until SIGTERM.
+  printer: `import { readFileSync } from "node:fs";
+process.stdout.write(readFileSync(process.argv[2], "utf8"));
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+  // Says it is up, and ignores SIGTERM.
+  stubborn: `process.on("SIGTERM", () => {});
+process.stdout.write("up\\n");
+setInterval(() => {}, 1000);
+`,
+  // Prints two lines on stdout and one on stderr, then exits.
+  chatty: `process.stdout.write("one\\ntwo\\n");
+process.stderr.write("oops\\n");
+`,
+  // Starts a grandchild, says its pid, and stays up.
+  parent: `import { spawn } from "node:child_process";
+const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+process.stdout.write(JSON.stringify({ grandchild: grandchild.pid }) + "\\n");
+setInterval(() => {}, 1000);
+`,
+} as const;
+
+describe("night-shift's children", () => {
+  let dir: string;
+  let runsDir: string;
+  const script = (name: keyof typeof STUBS): string => join(dir, `${name}.mjs`);
+  const spec = (name: string, stub: keyof typeof STUBS, args: string[] = [], extra: Partial<ChildSpec> = {}): ChildSpec => ({
+    name,
+    label: `the ${name} child`,
+    args: [script(stub), ...args],
+    env: stubEnv(),
+    cwd: dir,
+    ...extra,
+  });
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "afterlife-night-shift-"));
+    runsDir = join(dir, "runs");
+    for (const [name, text] of Object.entries(STUBS)) {
+      writeFileSync(join(dir, `${name}.mjs`), text);
+    }
+  });
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+
+  it("appends a child's stdout and stderr to runs/<name>.log and hands each stdout line on", async () => {
+    const lines: string[] = [];
+    const running = startChild(spec("chatty", "chatty", [], { onLine: (line) => lines.push(line) }), {
+      runsDir,
+      platform: process.platform,
+      nowMs: 0,
+    });
+    assert.deepEqual(await running.exited, { code: 0, signal: null });
+    assert.deepEqual(lines, ["one", "two"]);
+    const log = readFileSync(childLogPath(runsDir, "chatty"), "utf8").split("\n").filter((line) => line !== "");
+    assert.deepEqual([...log].sort(), ["one", "oops", "two"]);
+  });
+
+  it("keeps a line that could not be passed on, and says so in the child's log", async () => {
+    const running = startChild(
+      spec("chatty", "chatty", [], {
+        onLine: () => {
+          throw new Error("the router broke");
+        },
+      }),
+      { runsDir, platform: process.platform, nowMs: 0 },
+    );
+    await running.exited;
+    const log = readFileSync(childLogPath(runsDir, "chatty"), "utf8");
+    assert.match(log, /one\nnight-shift could not pass on the line above: the router broke\n/);
+  });
+
+  it("settles a child that could not start", async () => {
+    const running = startChild(spec("lost", "chatty", [], { cwd: join(dir, "no-such-folder") }), {
+      runsDir,
+      platform: process.platform,
+      nowMs: 0,
+    });
+    const exit = await running.exited;
+    assert.notEqual(exit.code, 0);
+  });
+
+  it("kills a child together with the process it started", async () => {
+    const seen: { grandchild?: number } = {};
+    const running = startChild(
+      spec("parent", "parent", [], {
+        onLine: (line) => {
+          const pid = parseJsonLine(line)?.grandchild;
+          if (typeof pid === "number") {
+            seen.grandchild = pid;
+          }
+        },
+      }),
+      { runsDir, platform: process.platform, nowMs: 0 },
+    );
+    await waitFor(async () => seen.grandchild !== undefined, 15_000);
+    const pid = seen.grandchild;
+    assert.ok(pid !== undefined);
+    assert.equal(isAlive(pid), true);
+    await killProcessTree(running.child);
+    await running.exited;
+    await waitFor(async () => !isAlive(pid), 15_000);
+    await killProcessTree(running.child);
+  });
+
+  it("asks a child to stop with SIGTERM, except on Windows, where only the console's Ctrl+C asks", () => {
+    assert.equal(politeStopSignal("linux"), "SIGTERM");
+    assert.equal(politeStopSignal("darwin"), "SIGTERM");
+    assert.equal(politeStopSignal("win32"), undefined);
+  });
+
+  it("restarts a child each time it dies, after a capped backoff, and logs every death and restart", async () => {
+    const counter = join(dir, "runs.txt");
+    const stop = new AbortController();
+    const entries: LogEntry[] = [];
+    const shift = nightShiftLog(runsDir, "UTC");
+    const shifting = runNightShift({
+      children: [spec("flaky", "flaky", [counter, "2"])],
+      runsDir,
+      policy: { baseMs: 10, capMs: 15, healthyAfterMs: 60_000 },
+      graceMs: 300,
+      signal: stop.signal,
+      shift,
+      log: (entry) => entries.push(entry),
+    });
+    await waitFor(async () => readIfThere(childLogPath(runsDir, "flaky")).includes("run 3 on stdout"), 30_000);
+    stop.abort();
+    assert.deepEqual(await shifting, { starts: { flaky: 3 } });
+
+    const records = nightRecords(runsDir);
+    const deaths = records.filter((record) => record.event === "child_died");
+    assert.deepEqual(
+      deaths.map((death) => [death.role, death.child, death.exit_code, death.restart_in_ms]),
+      [
+        ["night-shift", "flaky", 3, 10],
+        ["night-shift", "flaky", 3, 15],
+      ],
+    );
+    assert.match(deaths[0].message, /^the flaky child died \(exit code 3\) after [\d.]+ m?s; starting it again in 10 ms$/);
+    const restarts = records.filter((record) => record.event === "child_restarted");
+    assert.deepEqual(
+      restarts.map((restart) => restart.restarts),
+      [1, 2],
+    );
+    assert.match(restarts[1].message, /^restarted the flaky child \(pid \d+\); restart 2$/);
+
+    const log = readFileSync(childLogPath(runsDir, "flaky"), "utf8");
+    for (const run of [1, 2, 3]) {
+      assert.ok(log.includes(`run ${run} on stdout`), log);
+      assert.ok(log.includes(`run ${run} on stderr`), log);
+    }
+    assert.equal(entries.filter((entry) => entry.event === "child_started").length, 3);
+    assert.ok(entries.some((entry) => entry.event === "night_shift_stopping"));
+  });
+
+  it("starts the next child once the one before is ready, and routes the outage generator's lines to the night's log", async () => {
+    const lines = join(dir, "outage-lines.txt");
+    writeFileSync(
+      lines,
+      [
+        JSON.stringify({ service: "outage-generator", event: "outage_scheduled", outage: 0, wait_ms: 10, plan_hash: HASH }),
+        JSON.stringify({
+          service: "outage-generator",
+          event: "outage_started",
+          outage: 0,
+          plan_hash: HASH,
+          plan: { jobId: "legacy", point: "after-charge", seed: 5 },
+          disruption: { kind: "payments-down", durationMs: 600_000 },
+          order_id: "ord-1",
+        }),
+        JSON.stringify({ service: "outage-generator", event: "worker_killed", outage: 0, plan_hash: HASH, order_id: "ord-1", point: "after-charge", pid: 4242 }),
+        "not JSON at all",
+        JSON.stringify({ service: "outage-generator", event: "order_stuck", outage: 0, plan_hash: HASH, order_id: "ord-1", status: "PROCESSING", killed: true }),
+        JSON.stringify({ service: "outage-generator", event: "disruption_started", outage: 0, plan_hash: HASH, kind: "payments-down", duration_ms: 600_000 }),
+        JSON.stringify({ service: "outage-generator", event: "payments_restored", outage: 0, plan_hash: HASH, kind: "payments-down", payments: { down: false, search_lag_ms: 0 } }),
+        "",
+      ].join("\n"),
+    );
+    const stop = new AbortController();
+    const entries: LogEntry[] = [];
+    const shift = nightShiftLog(runsDir, "UTC");
+    const shifting = runNightShift({
+      children: [
+        spec("outage", "printer", [lines], { onLine: chaosLineHandler(shift), ready: async () => true }),
+        spec("quiet", "printer", [join(dir, "chatty.mjs")]),
+      ],
+      runsDir,
+      policy: { baseMs: 10, capMs: 10, healthyAfterMs: 60_000 },
+      graceMs: 300,
+      signal: stop.signal,
+      shift,
+      log: (entry) => entries.push(entry),
+    });
+    await waitFor(async () => nightRecords(runsDir).length >= 5, 30_000);
+    await waitFor(async () => entries.filter((entry) => entry.event === "child_started").length >= 2, 30_000);
+    stop.abort();
+    await shifting;
+
+    const chaos = nightRecords(runsDir);
+    assert.deepEqual(
+      chaos.map((record) => [record.role, record.event]),
+      [
+        ["chaos", "outage_started"],
+        ["chaos", "worker_killed"],
+        ["chaos", "order_stuck"],
+        ["chaos", "disruption_started"],
+        ["chaos", "payments_restored"],
+      ],
+    );
+    const stuck = chaos[2];
+    assert.equal(stuck.message, "order ord-1 is stuck in PROCESSING after the kill at after-charge (plan 0123456789ab)");
+    assert.equal(stuck.order_id, "ord-1");
+    assert.equal(stuck.plan_hash, HASH);
+    assert.equal(stuck.point, "after-charge");
+    const log = readFileSync(childLogPath(runsDir, "outage"), "utf8");
+    assert.ok(log.includes("not JSON at all") && log.includes("outage_scheduled"), "every line is in the child's own log");
+    assert.deepEqual(
+      entries.filter((entry) => ["child_started", "child_ready"].includes(String(entry.event))).map((entry) => [entry.event, entry.child]),
+      [
+        ["child_started", "outage"],
+        ["child_ready", "outage"],
+        ["child_started", "quiet"],
+      ],
+    );
+  });
+
+  it("kills at once a child that will not stop when the stop is forced", async () => {
+    const stop = new AbortController();
+    const force = new AbortController();
+    const entries: LogEntry[] = [];
+    const shifting = runNightShift({
+      children: [spec("stubborn", "stubborn")],
+      runsDir,
+      policy: { baseMs: 10, capMs: 10, healthyAfterMs: 60_000 },
+      graceMs: 10 * 60_000,
+      signal: stop.signal,
+      force: force.signal,
+      shift: () => undefined,
+      log: (entry) => entries.push(entry),
+    });
+    await waitFor(async () => readIfThere(childLogPath(runsDir, "stubborn")).includes("up"), 30_000);
+    const started = Date.now();
+    stop.abort();
+    force.abort();
+    assert.deepEqual(await shifting, { starts: { stubborn: 1 } });
+    assert.ok(Date.now() - started < 60_000, "the ten-minute grace time was cut short");
+    assert.ok(entries.some((entry) => entry.event === "child_killed" && entry.child === "stubborn"));
+  });
+
+  it("starts nothing once stopped", async () => {
+    const summary = await runNightShift({
+      children: [spec("flaky", "flaky", [join(dir, "never.txt"), "0"])],
+      runsDir,
+      policy: { baseMs: 10, capMs: 10, healthyAfterMs: 60_000 },
+      graceMs: 10,
+      signal: AbortSignal.abort(),
+      shift: () => undefined,
+      log: () => undefined,
+    });
+    assert.deepEqual(summary, { starts: {} });
+    assert.equal(existsSync(join(dir, "never.txt")), false);
+  });
+});
+
+describe("waiting for the services", () => {
+  const closed = {
+    payments: "http://127.0.0.1:1",
+    inventory: "http://127.0.0.1:1",
+    shipping: "http://127.0.0.1:1",
+    mail: "http://127.0.0.1:1",
+  };
+
+  it("is over as soon as every service answers", async () => {
+    const fixture = await startShopFixture();
+    try {
+      assert.equal(await waitForServices(fixture.urls, { timeoutMs: 5000 }), true);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  it("gives up after its time, or when stopped", async () => {
+    assert.equal(await waitForServices(closed, { timeoutMs: 50 }), false);
+    assert.equal(await waitForServices(closed, { timeoutMs: 60_000, signal: AbortSignal.abort() }), false);
+  });
+});
