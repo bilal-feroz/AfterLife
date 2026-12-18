@@ -1,0 +1,36 @@
+{
+  "id": "legacy",
+  "files": ["shop/jobs/legacy/fulfil-order.ts"],
+  "rows": [
+    {
+      "job": "legacy",
+      "point": "after-shipment",
+      "invariants": [
+        { "name": "stock-conserved", "ok": true, "detail": "" },
+        { "name": "charge-at-most-once", "ok": false, "detail": "ord_2 has 2 successful charges ($49.99 extra)" }
+      ],
+      "ok": false
+    },
+    {
+      "job": "legacy",
+      "point": "after-reserve",
+      "invariants": [{ "name": "charge-at-most-once", "ok": true, "detail": "" }],
+      "ok": true
+    },
+    {
+      "job": "naive-omega",
+      "point": "after-charge-before-ack",
+      "invariants": [{ "name": "paid-implies-reserved", "ok": false, "detail": "not this job" }],
+      "ok": false
+    },
+    {
+      "job": "legacy",
+      "point": "after-charge-before-ack",
+      "invariants": [
+        { "name": "no-lost-orders", "ok": false, "detail": "ord_1 is stuck in PROCESSING" },
+        { "name": "charge-at-most-once", "ok": false, "detail": "ord_1 has 2 successful charges ($49.99 extra)" }
+      ],
+      "ok": false
+    }
+  ]
+}
