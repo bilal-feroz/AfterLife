@@ -6,7 +6,7 @@ Filed by the Night Clerk from the crew's own files. Nothing here is invented, an
 
 The night opened at 23:55 UTC and was pronounced at 06:40 UTC.
 
-2 outages; 1 worker died on the table.
+2 outages: 1 killed a legacy worker mid-job, 1 failed; 1 worker died on the table.
 
 ## Resurrected
 

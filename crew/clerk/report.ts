@@ -22,6 +22,7 @@ import type { ModelProvider } from "@future-agi/omega-core";
 import { errorMessage } from "../../services/kit/http.ts";
 import { now } from "../../shop/clock.ts";
 import { requireNight } from "../coroner/manifest.ts";
+import { nightAtMsFromEnv } from "../night-window.ts";
 import { isMainModule, isObject, logLine, nonEmpty, type Env, type Logger } from "../surgeon/support.ts";
 import { factDirs, gatherFacts, type NightFacts } from "./facts.ts";
 import { rendererFor } from "./renderers/registry.ts";
@@ -217,7 +218,7 @@ export type ScriptOptions = Omit<ReportOptions, "dir"> & {
 export async function runReportScript(args: readonly string[], options: ScriptOptions = {}): Promise<MorningReport> {
   const night = nightFromArgs(args, options.at);
   const root = options.root ?? process.cwd();
-  const facts = await gatherFacts(night, factDirs(root));
+  const facts = await gatherFacts(night, factDirs(root), nightAtMsFromEnv(options.env ?? process.env));
   return writeMorningReport(night, facts, {
     dir: join(root, DEFAULT_REPORT_DIR),
     env: options.env,

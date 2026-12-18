@@ -75,6 +75,7 @@ describe("gatherFacts", () => {
       endedAt: "2026-12-18T06:40:00.000Z",
       outages: 2,
       workersDied: 1,
+      outcomes: { killed: 1, missed: 0, failed: 1, unknown: 0 },
     });
   });
 
@@ -218,12 +219,16 @@ describe("checking the files", () => {
 });
 
 describe("the night's log", () => {
-  it("keeps the lines of the night by their night field, else by the date of their time", () => {
+  it("keeps the lines of the night by their night field, else by the night window their time falls in", () => {
+    // The night of Dec 18 covers [02:00 UTC Dec 17, 02:00 UTC Dec 18).
     const lines = [
       eventLine({ at: "2026-12-17T23:00:00.000Z", role: "crew", event: "a", detail: { night: FIXTURE_NIGHT } }),
       eventLine({ at: "2026-12-18T01:00:00.000Z", role: "crew", event: "b", detail: {} }),
       eventLine({ at: "2026-12-18T02:00:00.000Z", role: "crew", event: "c", detail: { night: "2026-12-19" } }),
-      eventLine({ at: "2026-12-17T03:00:00.000Z", role: "crew", event: "d", detail: {} }),
+      eventLine({ at: "2026-12-17T01:59:00.000Z", role: "crew", event: "d", detail: {} }),
+      eventLine({ at: "2026-12-18T02:00:00.000Z", role: "crew", event: "e", detail: {} }),
+      eventLine({ at: "2026-12-17T03:00:00.000Z", role: "chaos", event: "f", detail: {} }),
+      eventLine({ at: "2026-12-18T01:00:00.000Z", role: "crew", event: "g", detail: { night: "2026-12-17" } }),
       "",
       "   ",
       "[1, 2]",
@@ -233,9 +238,15 @@ describe("the night's log", () => {
     const log = parseEventLog("runs/night-shift.jsonl", lines.join("\r\n"), FIXTURE_NIGHT);
     assert.deepEqual(
       log.events.map((event) => event.event),
-      ["a", "b"],
+      ["a", "b", "f"],
     );
     assert.equal(log.unreadableLines, 3);
+    // With NIGHT_AT 00:00 the night of Dec 18 is the whole UTC day of Dec 17.
+    const midnight = parseEventLog("runs/night-shift.jsonl", lines.join("\n"), FIXTURE_NIGHT, 0);
+    assert.deepEqual(
+      midnight.events.map((event) => event.event),
+      ["a", "d", "f"],
+    );
   });
 
   it("parses a line into who, what, when and the rest", () => {
@@ -319,6 +330,7 @@ describe("the night's log", () => {
       endedAt: null,
       outages: 0,
       workersDied: 0,
+      outcomes: { killed: 0, missed: 0, failed: 0, unknown: 0 },
     });
   });
 });

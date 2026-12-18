@@ -186,7 +186,8 @@ export function eventLine(event: NightEvent): string {
 export function fixtureLogText(): string {
   const tonight = fixtureEvents().map(eventLine);
   const lines = [
-    JSON.stringify({ at: "2026-12-17T22:00:00.000Z", role: "crew", event: "night-finished" }),
+    // Before 02:00 UTC on Dec 17: the night of Dec 17's window, not tonight's.
+    JSON.stringify({ at: "2026-12-17T01:00:00.000Z", role: "crew", event: "night-finished" }),
     JSON.stringify({ at: "2026-12-18T07:00:00.000Z", role: "crew", event: "night-started", night: "2026-12-19" }),
     ...tonight.slice(0, 6),
     "{not json",
@@ -246,6 +247,7 @@ export function fixtureFacts(): NightFacts {
       endedAt: "2026-12-18T06:40:00.000Z",
       outages: 2,
       workersDied: 1,
+      outcomes: { killed: 1, missed: 0, failed: 1, unknown: 0 },
     },
     resurrection: fixtureResurrection(),
     purgatory: [

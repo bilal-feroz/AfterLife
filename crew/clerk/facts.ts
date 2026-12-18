@@ -5,8 +5,12 @@
 // - the Coroner's manifest, `morning/manifest-<night>.json`;
 // - the crash matrix, `morning/matrix-<night>.json`, else `morning/matrix-latest.json`;
 // - the Resurrector's summary, `morning/resurrect-<night>.json`;
+// - the sweep-and-resurrect cycles of the shift, one per line of
+//   `morning/resurrect-cycles-<night>.jsonl` (none when nothing ran them);
 // - the Gatekeeper's records, `.afterlife/gate/<night>-<pr>.json`;
-// - the night's lines of `runs/night-shift.jsonl`.
+// - the night's lines of `runs/night-shift.jsonl`: those that name the night,
+//   and those that name none whose time falls in the night's window
+//   (crew/night-window.ts: `[NIGHT_AT on the day before, NIGHT_AT on the night)`).
 //
 // A file that is missing or unreadable is listed as such in `sources` and in
 // `wentWrong`, and the section that needed it is null, so the report says what
@@ -22,6 +26,7 @@ import { requireNight, type Manifest, type ManifestEntry } from "../coroner/mani
 import { isCoronerClass, type CoronerClass } from "../coroner/rules.ts";
 import type { GateRecord, GateRound, GateStatus, RoundFindings } from "../gatekeeper/gate.ts";
 import { CREW_STATE_DIR } from "../surgeon/git.ts";
+import { DEFAULT_NIGHT_AT_MS, nightAtMsFromEnv, nightOfTime } from "../night-window.ts";
 import { isObject } from "../surgeon/support.ts";
 import { compareText, plural, roundUsd, shortPath } from "./text.ts";
 
@@ -33,6 +38,22 @@ export const LATEST_MATRIX_FILE = "matrix-latest.json";
 export const OUTAGE_EVENTS: ReadonlySet<string> = new Set(["outage_started"]);
 /** Event names (see eventKey) that mean a worker died. */
 export const WORKER_DEATH_EVENTS: ReadonlySet<string> = new Set(["worker_killed", "worker_died"]);
+/** An outage's lines (see eventKey) that say it killed a legacy worker mid-job. */
+export const OUTAGE_KILLED_EVENTS: ReadonlySet<string> = new Set(["worker_killed", "order_stuck", "double_picked"]);
+/** An outage's lines that say it missed: its worker finished, or left the order, before the kill. */
+export const OUTAGE_MISSED_EVENTS: ReadonlySet<string> = new Set(["crash_point_not_reached", "order_escaped"]);
+/** An outage's lines that say it failed. */
+export const OUTAGE_FAILED_EVENTS: ReadonlySet<string> = new Set(["outage_failed"]);
+/** The line night-shift writes when one of its children dies; "What went wrong" lists them by child and cause. */
+export const CHILD_DEATH_EVENT = "child_died";
+/** The line night-shift writes when it starts a child again; its death already says what went wrong. */
+export const CHILD_RESTART_EVENT = "child_restarted";
+/** The line the outage generator writes when two legacy workers ran one order. */
+export const DOUBLE_PICKED_EVENT = "double_picked";
+/** The sweep-and-resurrect cycles of a night, in `morning/`. */
+export function cyclesFileName(night: string): string {
+  return `resurrect-cycles-${night}.jsonl`;
+}
 /** A word of an event name that means something failed, timed out, was retried or restarted. */
 const TROUBLE_WORDS: ReadonlySet<string> = new Set([
   "fail",
@@ -133,12 +154,26 @@ export type FactDirs = { morning: string; gate: string; runs: string };
 /** One line of the night's log: who, what and when, and every other field it carried. */
 export type NightEvent = { at: string; role: string; event: string; detail: Record<string, unknown> };
 
+/** What the night's outages did, each counted once, by what its log lines say. */
+export type OutageOutcomes = {
+  /** It killed a legacy worker mid-job. */
+  killed: number;
+  /** The worker finished, or left the order, before the kill. */
+  missed: number;
+  /** It failed before it could kill anything. */
+  failed: number;
+  /** The log says nothing of how it ended. */
+  unknown: number;
+};
+
 /** When the night began and ended, by its log, and what it cost the shop. Null where the log could not be read. */
 export type TimeOfDeath = {
   startedAt: string | null;
   endedAt: string | null;
   outages: number | null;
   workersDied: number | null;
+  /** The outages by outcome; absent without a log. */
+  outcomes?: OutageOutcomes;
 };
 
 /** The Resurrector's summary of the night, as it writes it to `morning/resurrect-<night>.json`. */
@@ -153,6 +188,22 @@ export type ResurrectionFacts = {
   moneyProtectedCents: number;
 };
 
+/**
+ * What the Resurrector did for the night: the fields above are the sum of the
+ * night's own resurrect step and every sweep-and-resurrect cycle of the shift.
+ * `parts` holds each on its own, and is there only when a cycle ran.
+ */
+export type ResurrectionTotals = ResurrectionFacts & {
+  parts?: {
+    /** The night's own resurrect step; null when its summary is missing or unreadable. */
+    ownSweep: ResurrectionFacts | null;
+    /** Every cycle of the shift, added up. */
+    cycles: ResurrectionFacts;
+    /** How many cycles ran. */
+    cycleCount: number;
+  };
+};
+
 export type PurgatoryClass = Extract<CoronerClass, "QUARANTINE" | "RECONCILE">;
 
 /** An order a human must look at. */
@@ -164,6 +215,17 @@ export type PurgatoryOrder = {
   /** What a human should check. */
   check: string;
 };
+
+/** One sweep-and-resurrect cycle of the shift: one line of `morning/resurrect-cycles-<night>.jsonl`. */
+export type CycleRecord = ResurrectionFacts & {
+  /** When the cycle finished, ISO. */
+  at: string;
+  /** The orders its sweep left for a person (QUARANTINE and RECONCILE). */
+  purgatory: PurgatoryOrder[];
+};
+
+/** The cycles of a night, as read from their file. */
+export type CycleLog = { path: string; records: CycleRecord[]; unreadableLines: number };
 
 export type SurgeryStatus = GateStatus | "in-progress";
 
@@ -228,6 +290,12 @@ export type Problem = {
   /** Which crew member or role it concerns. */
   who: string;
   what: string;
+  /**
+   * For one line that stands for several events, such as every death of one
+   * child from one cause: what happened (`died`), how often, and when it last
+   * did. `at` is the first time.
+   */
+  repeated?: { verb: string; count: number; lastAt: string };
 };
 
 export type CostLine = { what: string; usd: number };
@@ -241,8 +309,9 @@ export type NightFacts = {
   mode: NightMode | null;
   sources: SourceFile[];
   timeOfDeath: TimeOfDeath;
-  resurrection: ResurrectionFacts | null;
-  /** Null when the manifest could not be read. */
+  /** Null when neither the night's own summary nor any cycle could be read. */
+  resurrection: ResurrectionTotals | null;
+  /** The manifest's orders and those the shift's cycles left; null when the manifest could not be read and no cycle left any. */
   purgatory: PurgatoryOrder[] | null;
   /** Null when the Gatekeeper's records folder could not be read. */
   surgery: SurgeryFacts[] | null;
@@ -268,6 +337,8 @@ export type NightInputs = {
   resurrection: Loaded<ResurrectionFacts>;
   gate: Loaded<GateRecord[]>;
   events: Loaded<EventLog>;
+  /** The shift's sweep-and-resurrect cycles; absent, or null, when none ran. Its files count as the Resurrector's. */
+  cycles?: Loaded<CycleLog>;
 };
 
 /** A check of a file's content: the value, or why it is not what it should be. */
@@ -390,6 +461,55 @@ export function checkResurrection(json: unknown): Parsed<ResurrectionFacts> {
   return { ok: true, value: { resurrected, byClass, skipped, failed, deadLettered, moneyProtectedCents } };
 }
 
+function isPurgatoryOrder(value: unknown): value is PurgatoryOrder {
+  return (
+    isObject(value) &&
+    typeof value.orderId === "string" &&
+    (value.class === "QUARANTINE" || value.class === "RECONCILE") &&
+    typeof value.evidence === "string" &&
+    typeof value.check === "string"
+  );
+}
+
+/** `json` as one cycle's record: a Resurrector summary with its time and the orders it left for a person. */
+export function checkCycleRecord(json: unknown): Parsed<CycleRecord> {
+  const summary = checkResurrection(json);
+  const at: unknown = isObject(json) ? json.at : undefined;
+  if (!summary.ok || typeof at !== "string") {
+    return { ok: false, reason: "not a sweep cycle's record" };
+  }
+  const purgatory: unknown = isObject(json) ? (json.purgatory ?? []) : [];
+  if (!Array.isArray(purgatory) || !purgatory.every(isPurgatoryOrder)) {
+    return { ok: false, reason: "a sweep cycle's record whose purgatory is not a list of orders" };
+  }
+  const orders: PurgatoryOrder[] = purgatory.map((order: PurgatoryOrder) => ({
+    orderId: order.orderId,
+    class: order.class,
+    evidence: order.evidence,
+    check: order.check,
+  }));
+  return { ok: true, value: { ...summary.value, at, purgatory: orders } };
+}
+
+/** The cycles in the text of `resurrect-cycles-<night>.jsonl`, and how many of its lines could not be read. */
+export function parseCycleLog(path: string, text: string): CycleLog {
+  const records: CycleRecord[] = [];
+  let unreadableLines = 0;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "") {
+      continue;
+    }
+    const json = parseJson(line);
+    const record = json.ok ? checkCycleRecord(json.value) : json;
+    if (record.ok) {
+      records.push(record.value);
+    } else {
+      unreadableLines += 1;
+    }
+  }
+  return { path, records, unreadableLines };
+}
+
 function isCell(value: unknown): boolean {
   return isObject(value) && typeof value.job === "string" && typeof value.point === "string";
 }
@@ -496,14 +616,22 @@ export function parseEventLine(line: string): NightEvent | undefined {
     : undefined;
 }
 
-/** A line that names its night in `night` belongs to that night; any other, to the night of its UTC date. */
-export function isOfNight(event: NightEvent, night: string): boolean {
+/**
+ * A line that names its night in `night` belongs to that night. Any other
+ * belongs to the night whose window its time falls in (nightOfTime, with the
+ * night window opening at `nightAtMs`, default 02:00 UTC).
+ */
+export function isOfNight(event: NightEvent, night: string, nightAtMs: number = DEFAULT_NIGHT_AT_MS): boolean {
   const named = event.detail.night;
-  return typeof named === "string" ? named === night : event.at.startsWith(night);
+  return typeof named === "string" ? named === night : nightOfTime(event.at, nightAtMs) === night;
 }
 
-/** The lines of `night` in the log at `path`, holding `text`, and how many lines of any night could not be read. */
-export function parseEventLog(path: string, text: string, night: string): EventLog {
+/**
+ * The lines of `night` in the log at `path`, holding `text`, and how many
+ * lines of any night could not be read. `nightAtMs` places the lines that name
+ * no night (isOfNight).
+ */
+export function parseEventLog(path: string, text: string, night: string, nightAtMs: number = DEFAULT_NIGHT_AT_MS): EventLog {
   const events: NightEvent[] = [];
   let unreadableLines = 0;
   for (const line of text.split(/\r?\n/)) {
@@ -513,7 +641,7 @@ export function parseEventLog(path: string, text: string, night: string): EventL
     const event = parseEventLine(line);
     if (event === undefined) {
       unreadableLines += 1;
-    } else if (isOfNight(event, night)) {
+    } else if (isOfNight(event, night, nightAtMs)) {
       events.push(event);
     }
   }
@@ -598,20 +726,35 @@ async function loadGates(night: string, dir: string): Promise<Loaded<GateRecord[
   return { files, value: records.sort((a, b) => a.pr - b.pr) };
 }
 
-async function loadEvents(night: string, path: string): Promise<Loaded<EventLog>> {
+async function loadEvents(night: string, path: string, nightAtMs: number): Promise<Loaded<EventLog>> {
   const read = await readSourceText("events", path);
   if ("failed" in read) {
     return { files: [read.failed], value: null };
   }
-  return { files: [{ source: "events", path, status: "read" }], value: parseEventLog(path, read.text, night) };
+  return { files: [{ source: "events", path, status: "read" }], value: parseEventLog(path, read.text, night, nightAtMs) };
+}
+
+/** The night's cycles. A missing file is no problem: nothing ran a cycle, as on a night run by hand. */
+async function loadCycles(path: string): Promise<Loaded<CycleLog>> {
+  const read = await readSourceText("resurrection", path);
+  if ("failed" in read) {
+    return read.failed.status === "missing" ? { files: [], value: null } : { files: [read.failed], value: null };
+  }
+  return { files: [{ source: "resurrection", path, status: "read" }], value: parseCycleLog(path, read.text) };
 }
 
 /**
  * The facts of `night`, read from the files under `dirs` (by default the
  * crew's folders in the current directory). Never throws for a missing or
- * unreadable file: it is recorded, and the report says so.
+ * unreadable file: it is recorded, and the report says so. `nightAtMs` (by
+ * default NIGHT_AT from the environment, else 02:00 UTC) places the log's
+ * lines that name no night.
  */
-export async function gatherFacts(night: string, dirs: FactDirs = factDirs()): Promise<NightFacts> {
+export async function gatherFacts(
+  night: string,
+  dirs: FactDirs = factDirs(),
+  nightAtMs: number = nightAtMsFromEnv(process.env),
+): Promise<NightFacts> {
   requireNight(night);
   const inputs: NightInputs = {
     manifest: await loadJson("manifest", join(dirs.morning, `manifest-${night}.json`), (json) =>
@@ -620,7 +763,8 @@ export async function gatherFacts(night: string, dirs: FactDirs = factDirs()): P
     matrix: await loadMatrix(night, dirs.morning),
     resurrection: await loadJson("resurrection", join(dirs.morning, `resurrect-${night}.json`), checkResurrection),
     gate: await loadGates(night, dirs.gate),
-    events: await loadEvents(night, join(dirs.runs, EVENTS_FILE)),
+    events: await loadEvents(night, join(dirs.runs, EVENTS_FILE), nightAtMs),
+    cycles: await loadCycles(join(dirs.morning, cyclesFileName(night))),
   };
   return assembleFacts(night, inputs);
 }
@@ -632,7 +776,55 @@ function countEvents(events: readonly NightEvent[], names: ReadonlySet<string>):
   return events.filter((event) => names.has(eventKey(event.event))).length;
 }
 
-/** When the night began and ended, how many outages it had and how many workers died; null without a log. */
+type Outcome = keyof OutageOutcomes;
+
+/** Which outcome wins when an outage's lines say more than one: a kill beats a miss, a miss beats a failure. */
+const OUTCOME_RANK: Readonly<Record<Outcome, number>> = { unknown: 0, failed: 1, missed: 2, killed: 3 };
+
+function outcomeOf(key: string): Outcome | undefined {
+  if (OUTAGE_KILLED_EVENTS.has(key)) {
+    return "killed";
+  }
+  if (OUTAGE_MISSED_EVENTS.has(key)) {
+    return "missed";
+  }
+  return OUTAGE_FAILED_EVENTS.has(key) ? "failed" : undefined;
+}
+
+/** Which outage a line is about: its plan hash, else its outage number. */
+function outageKeyOf(event: NightEvent): string | undefined {
+  return fieldText(event, ["plan_hash", "outage"]);
+}
+
+/**
+ * Every outage of the log by outcome. Each `outage_started` opens one; a later
+ * line about the same outage (same plan hash, else same outage number) says how
+ * it went, and the latest outage of that key takes it, so a restarted outage
+ * generator that plans the same outage again is counted twice.
+ */
+export function outageOutcomesOf(events: readonly NightEvent[]): OutageOutcomes {
+  const outages: { key: string | undefined; outcome: Outcome }[] = [];
+  for (const event of events) {
+    const name = eventKey(event.event);
+    const key = outageKeyOf(event);
+    if (OUTAGE_EVENTS.has(name)) {
+      outages.push({ key, outcome: "unknown" });
+      continue;
+    }
+    const outcome = outcomeOf(name);
+    const outage = outcome === undefined ? undefined : outages.findLast((candidate) => candidate.key === key);
+    if (outage !== undefined && outcome !== undefined && OUTCOME_RANK[outcome] > OUTCOME_RANK[outage.outcome]) {
+      outage.outcome = outcome;
+    }
+  }
+  const counts: OutageOutcomes = { killed: 0, missed: 0, failed: 0, unknown: 0 };
+  for (const outage of outages) {
+    counts[outage.outcome] += 1;
+  }
+  return counts;
+}
+
+/** When the night began and ended, how many outages it had and how they went, and how many workers died; null without a log. */
 export function timeOfDeathOf(log: EventLog | null): TimeOfDeath {
   if (log === null) {
     return { startedAt: null, endedAt: null, outages: null, workersDied: null };
@@ -643,7 +835,75 @@ export function timeOfDeathOf(log: EventLog | null): TimeOfDeath {
     endedAt: times.at(-1) ?? null,
     outages: countEvents(log.events, OUTAGE_EVENTS),
     workersDied: countEvents(log.events, WORKER_DEATH_EVENTS),
+    outcomes: outageOutcomesOf(log.events),
   };
+}
+
+const NOTHING_RESURRECTED: ResurrectionFacts = {
+  resurrected: 0,
+  byClass: {},
+  skipped: 0,
+  failed: 0,
+  deadLettered: 0,
+  moneyProtectedCents: 0,
+};
+
+function addClasses(a: Readonly<Record<string, number>>, b: Readonly<Record<string, number>>): Record<string, number> {
+  const sum: Record<string, number> = { ...a };
+  for (const [name, count] of Object.entries(b)) {
+    sum[name] = (sum[name] ?? 0) + count;
+  }
+  return sum;
+}
+
+/** Two Resurrector summaries added up, field by field, classes included. */
+export function addResurrections(a: ResurrectionFacts, b: ResurrectionFacts): ResurrectionFacts {
+  return {
+    resurrected: a.resurrected + b.resurrected,
+    byClass: addClasses(a.byClass, b.byClass),
+    skipped: a.skipped + b.skipped,
+    failed: a.failed + b.failed,
+    deadLettered: a.deadLettered + b.deadLettered,
+    moneyProtectedCents: a.moneyProtectedCents + b.moneyProtectedCents,
+  };
+}
+
+/**
+ * What the Resurrector did for the night: its own resurrect step plus every
+ * cycle of the shift. Without cycles it is the night's own summary as it is;
+ * null when there is neither.
+ */
+export function resurrectionTotals(own: ResurrectionFacts | null, cycles: CycleLog | null): ResurrectionTotals | null {
+  const records = cycles?.records ?? [];
+  if (records.length === 0) {
+    return own;
+  }
+  const fromCycles = records.reduce<ResurrectionFacts>((sum, record) => addResurrections(sum, record), NOTHING_RESURRECTED);
+  return {
+    ...addResurrections(own ?? NOTHING_RESURRECTED, fromCycles),
+    parts: { ownSweep: own, cycles: fromCycles, cycleCount: records.length },
+  };
+}
+
+/**
+ * Who waits for a person: the manifest's orders, then every order a cycle of
+ * the shift left there that the manifest does not list (the latest cycle's
+ * word on it). Null when the manifest could not be read and no cycle left one.
+ */
+export function purgatoryWithCycles(manifest: Manifest | null, cycles: CycleLog | null): PurgatoryOrder[] | null {
+  const fromManifest = manifest === null ? [] : purgatoryOf(manifest);
+  const listed = new Set(fromManifest.map((order) => order.orderId));
+  const fromCycles = new Map<string, PurgatoryOrder>();
+  for (const order of (cycles?.records ?? []).flatMap((record) => record.purgatory)) {
+    if (!listed.has(order.orderId)) {
+      fromCycles.delete(order.orderId);
+      fromCycles.set(order.orderId, order);
+    }
+  }
+  if (manifest === null && fromCycles.size === 0) {
+    return null;
+  }
+  return [...fromManifest, ...fromCycles.values()];
 }
 
 type PurgatoryEntry = ManifestEntry & { class: PurgatoryClass };
@@ -831,6 +1091,13 @@ function resurrectorProblem(what: string): Problem {
   return { source: "resurrection", at: null, who: SOURCE_AUTHORS.resurrection, what };
 }
 
+function cycleProblems(cycles: CycleLog | null): Problem[] {
+  if (cycles === null || cycles.unreadableLines === 0) {
+    return [];
+  }
+  return [resurrectorProblem(`${plural(cycles.unreadableLines, "line", "lines")} of ${shortPath(cycles.path)} could not be read`)];
+}
+
 function resurrectionProblems(summary: ResurrectionFacts | null): Problem[] {
   const problems: Problem[] = [];
   if (summary !== null && summary.failed > 0) {
@@ -915,11 +1182,62 @@ export function problemOfEvent(event: NightEvent): Problem {
   return { source: "events", at: event.at, who: event.role, what: detail === undefined ? head : `${head}: ${detail}` };
 }
 
+/** Lines "What went wrong" does not list one by one: a child's deaths are grouped (deathProblems), and its restarts follow from them. */
+const GROUPED_EVENTS: ReadonlySet<string> = new Set([CHILD_DEATH_EVENT, CHILD_RESTART_EVENT, DOUBLE_PICKED_EVENT]);
+
+/** Why a child died, as its death line says: its cause, else how it ended. */
+function deathCauseOf(event: NightEvent): string {
+  const cause = fieldText(event, ["cause"]);
+  if (cause !== undefined) {
+    return cause;
+  }
+  const { exit_code: code, exit_signal: signal } = event.detail;
+  if (typeof signal === "string" && signal !== "") {
+    return `signal ${signal}, with no error on its stderr`;
+  }
+  return typeof code === "number" ? `exit code ${code}, with no error on its stderr` : "no cause recorded";
+}
+
+/**
+ * Every death of night-shift's children, one line per child and cause, with
+ * how often it happened and the first and last time, in the order each first
+ * happened.
+ */
+export function deathProblems(events: readonly NightEvent[]): Problem[] {
+  const groups = new Map<string, Problem & { repeated: NonNullable<Problem["repeated"]> }>();
+  for (const event of events.filter((candidate) => eventKey(candidate.event) === CHILD_DEATH_EVENT)) {
+    const child = fieldText(event, ["child"]) ?? "a child";
+    const cause = deathCauseOf(event);
+    const key = JSON.stringify([child, cause]);
+    const group = groups.get(key);
+    if (group === undefined) {
+      groups.set(key, { source: "events", at: event.at, who: child, what: cause, repeated: { verb: "died", count: 1, lastAt: event.at } });
+    } else {
+      group.repeated.count += 1;
+      group.repeated.lastAt = event.at;
+    }
+  }
+  return [...groups.values()];
+}
+
+/** Every order two legacy workers ran at once, by the outage generator's `double_picked` lines. */
+export function doublePickedProblems(events: readonly NightEvent[]): Problem[] {
+  return events
+    .filter((event) => eventKey(event.event) === DOUBLE_PICKED_EVENT)
+    .map((event): Problem => {
+      const order = fieldText(event, ["order_id", "orderId"]) ?? "an order whose id the log does not give";
+      const status = fieldText(event, ["status"]);
+      const ended = status === undefined ? "" : ` (it ended ${status})`;
+      return { source: "events", at: event.at, who: event.role, what: `two legacy workers on one order: ${order}${ended}` };
+    });
+}
+
 function eventProblems(log: EventLog | null): Problem[] {
   if (log === null) {
     return [];
   }
-  const problems = log.events.filter((event) => isTroubleEvent(event.event)).map(problemOfEvent);
+  const troubled = log.events.filter((event) => !GROUPED_EVENTS.has(eventKey(event.event)) && isTroubleEvent(event.event));
+  const problems = [...troubled.map(problemOfEvent), ...doublePickedProblems(log.events), ...deathProblems(log.events)];
   if (log.unreadableLines > 0) {
     const lines = plural(log.unreadableLines, "line", "lines");
     problems.push({
@@ -989,25 +1307,29 @@ export function billOf(gates: readonly GateRecord[] | null, events: readonly Nig
 
 /** Reduce what the files held to the night's facts. Pure. */
 export function assembleFacts(night: string, inputs: NightInputs): NightFacts {
-  const sources = SOURCES.flatMap((source) => inputs[source].files);
+  // The cycles' file is the Resurrector's too, listed right after its summary.
+  const sources = SOURCES.flatMap((source) => [...inputs[source].files, ...(source === "resurrection" ? (inputs.cycles?.files ?? []) : [])]);
   const log = inputs.events.value;
   const gates = inputs.gate.value;
   const manifest = inputs.manifest.value;
   const matrix = inputs.matrix.value;
+  const cycles = inputs.cycles?.value ?? null;
   const events = log?.events ?? [];
+  const resurrection = resurrectionTotals(inputs.resurrection.value, cycles);
   return {
     night,
     mode: nightModeOf(events),
     sources,
     timeOfDeath: timeOfDeathOf(log),
-    resurrection: inputs.resurrection.value,
-    purgatory: manifest === null ? null : purgatoryOf(manifest),
+    resurrection,
+    purgatory: purgatoryWithCycles(manifest, cycles),
     surgery: gates === null ? null : gates.map(surgeryOf),
     autopsy: matrix === null ? null : autopsyOf(matrix, gates ?? [], events),
     wentWrong: [
       ...sourceProblems(sources),
       ...matrixProblems(matrix),
-      ...resurrectionProblems(inputs.resurrection.value),
+      ...resurrectionProblems(resurrection),
+      ...cycleProblems(cycles),
       ...gateProblems(gates ?? []),
       ...eventProblems(log),
     ],
