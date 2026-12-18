@@ -40,7 +40,7 @@ import { nightStateDir, type NightPorts, type StepOutput } from "./night.ts";
 import { drain, drainConfigFromEnv } from "./resurrector/drain.ts";
 import { openResurrectorQueue, queueManifest } from "./resurrector/queue.ts";
 import { nightAtMsFromEnv } from "./night-window.ts";
-import { appendCycleRecord, resurrectionFactsOf, writeResurrectionFacts } from "./resurrector/summary.ts";
+import { appendCycleRecord, resurrectionFactsOf, writeResurrectionFacts, type RecordedResurrection } from "./resurrector/summary.ts";
 import { operate, type Operation } from "./surgeon/operate.ts";
 
 /** Where the crew leaves its files for the morning. */
@@ -189,7 +189,7 @@ export function resurrectSummary(facts: ResurrectionFacts): string {
 }
 
 /** What one resurrection did: the manifest it worked from, the Night Clerk's summary of the drain, and what it queued. */
-type Resurrection = { manifest: Manifest; facts: ResurrectionFacts; queued: number; alreadyQueued: number };
+type Resurrection = { manifest: Manifest; facts: RecordedResurrection; queued: number; alreadyQueued: number };
 
 /** Queue every entry of the manifest at `manifestPath` and drain the queue. */
 async function resurrectFrom(config: NightConfig, night: string, manifestPath: string): Promise<Resurrection> {

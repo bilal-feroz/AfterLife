@@ -7,12 +7,25 @@
 // line to `morning/resurrect-cycles-<night>.jsonl` instead (appendCycleRecord),
 // so the night's own summary stays the night's resurrect step's, and the Night
 // Clerk adds the two up.
+//
+// Every summary names its orders by id (`orders`), and counts each order once:
+// a job retried within one drain is one order, and the Night Clerk counts an
+// order that several cycles left alone once across the night.
 
 import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { cyclesFileName, type CycleRecord, type ResurrectionFacts } from "../clerk/facts.ts";
+import {
+  cyclesFileName,
+  distinctOrders,
+  type CycleRecord,
+  type ResurrectionFacts,
+  type ResurrectionOrders,
+} from "../clerk/facts.ts";
 import { requireNight } from "../coroner/manifest.ts";
-import type { DrainSummary } from "./drain.ts";
+import type { DrainSummary, JobOutcome } from "./drain.ts";
+
+/** A summary as the Resurrector writes it: always with the ids of its orders. */
+export type RecordedResurrection = ResurrectionFacts & { orders: ResurrectionOrders };
 
 /** The summary's file for `night` inside `dir`. */
 export function resurrectionFactsPath(dir: string, night: string): string {
@@ -30,19 +43,42 @@ export function resurrectedByClass(summary: Pick<DrainSummary, "reports">): Reco
   return byClass;
 }
 
+function idsWith(summary: Pick<DrainSummary, "reports">, outcomes: readonly JobOutcome[]): string[] {
+  return summary.reports.filter((report) => outcomes.includes(report.outcome)).map((report) => report.orderId);
+}
+
 /**
- * The night's ResurrectionFacts from a drain's summary. The money protected
- * is the duplicate charges the Resurrector avoided; a fenced-out job counts as
- * skipped, because it did nothing either.
+ * The orders of a drain, by what became of them, each listed once
+ * (distinctOrders). A fenced-out job counts as left alone, because it did
+ * nothing either; a dead-lettered one, as quarantined.
  */
-export function resurrectionFactsOf(summary: DrainSummary): ResurrectionFacts {
+export function resurrectionOrdersOf(summary: Pick<DrainSummary, "reports">): ResurrectionOrders {
+  return distinctOrders([
+    {
+      resurrected: idsWith(summary, ["resurrected"]),
+      skipped: idsWith(summary, ["skipped", "fenced_out"]),
+      failed: idsWith(summary, ["failed"]),
+      deadLettered: idsWith(summary, ["quarantined"]),
+    },
+  ]);
+}
+
+/**
+ * The night's ResurrectionFacts from a drain's summary, with the ids of its
+ * orders. The money protected is the duplicate charges the Resurrector
+ * avoided. Orders left alone, failed and dead-lettered are counted by id, so a
+ * job that failed twice in one drain is one failed order.
+ */
+export function resurrectionFactsOf(summary: DrainSummary): RecordedResurrection {
+  const orders = resurrectionOrdersOf(summary);
   return {
     resurrected: summary.resurrected,
     byClass: resurrectedByClass(summary),
-    skipped: summary.skipped + summary.fencedOut,
-    failed: summary.failed,
-    deadLettered: summary.deadLettered,
+    skipped: orders.skipped.length,
+    failed: orders.failed.length,
+    deadLettered: orders.deadLettered.length,
     moneyProtectedCents: summary.duplicateChargesAvoidedCents,
+    orders,
   };
 }
 

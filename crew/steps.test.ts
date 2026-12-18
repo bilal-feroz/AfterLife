@@ -301,6 +301,14 @@ describe("sweep and resurrect against a shop", () => {
         ["2026-12-19T00:30:00.000Z", 0, {}, [["ord_doubt", "QUARANTINE"]]],
       ],
     );
+    // Both cycles left ord_doubt alone: each records it by id.
+    assert.deepEqual(
+      cycles.records.map((record) => [record.skipped, record.orders?.skipped, record.orders?.resurrected]),
+      [
+        [1, ["ord_doubt"], ["ord_safe"]],
+        [1, ["ord_doubt"], []],
+      ],
+    );
 
     // A person takes the order in hand before the night's own sweep, so its manifest no longer lists it.
     setStatus(fixture.db, "ord_doubt", "QUARANTINED");
@@ -313,6 +321,8 @@ describe("sweep and resurrect against a shop", () => {
       "an order a cycle quarantined still reaches Purgatory",
     );
     assert.equal(facts.resurrection?.resurrected, 1);
+    assert.equal(facts.resurrection?.skipped, 1, "one order left alone, though two cycles left it alone");
+    assert.deepEqual(facts.resurrection?.orders?.skipped, ["ord_doubt"]);
     assert.deepEqual(facts.resurrection?.parts?.cycleCount, 2);
     assert.equal(facts.resurrection?.parts?.ownSweep?.resurrected, 0);
   });
