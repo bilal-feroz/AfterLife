@@ -3,9 +3,16 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer, type Server } from "node:net";
 import { CRASH_POINT_ENV } from "./chaos/crashpoints.ts";
+import { virtualClock, type LoopClock } from "./chaos/loop.ts";
+import { factDirs, gatherFacts, type NightFacts } from "./crew/clerk/facts.ts";
+import { coroner } from "./crew/clerk/renderers/coroner.ts";
 import { nightLogPaths } from "./crew/log.ts";
 import { NIGHT_CRASH_ENV } from "./crew/night.ts";
+import { DEFAULT_NIGHT_AT_MS } from "./crew/night-window.ts";
+import { appendCycleRecord } from "./crew/resurrector/summary.ts";
+import { fileSchedulerStore, runScheduler, type SchedulerConfig, type SchedulerRunners } from "./crew/scheduler.ts";
 import type { LogEntry } from "./services/kit/http.ts";
 import { waitFor } from "./services/kit/testing.ts";
 import { startShopFixture } from "./shop/testing.ts";
@@ -16,9 +23,13 @@ import {
   DEFAULT_RESTART_CAP_MS,
   DEFAULT_RESTART_MS,
   DEFAULT_STOP_GRACE_MS,
+  deathCause,
+  deathMessage,
   durationText,
   exitText,
   failuresAfter,
+  firstPortProblem,
+  isStderrNoise,
   HEALTHY_AFTER_MS,
   killProcessTree,
   nightShiftChildren,
@@ -26,22 +37,30 @@ import {
   nightShiftLog,
   parseJsonLine,
   politeStopSignal,
+  portProblemMessage,
   requireFixedBasePort,
   restartDelayMs,
   restartPolicyFromEnv,
   ROOT,
   runNightShift,
+  servicePorts,
+  servicesAnswer,
   serviceUrlsAt,
+  signedExitCode,
   startChild,
   startedLine,
   startMessage,
-  waitForServices,
+  stillWaitingMessage,
+  tryBind,
+  WINDOWS_EXCLUDED_PORTS_COMMAND,
   type ChildSpec,
   type RestartPolicy,
   type ShiftLog,
 } from "./night-shift.ts";
 
 const HASH = "0123456789abcdef".repeat(4);
+const EACCES = "Error: listen EACCES: permission denied 127.0.0.1:4500";
+const HOUR = 60 * 60_000;
 const OTHER_HASH = "fedcba9876543210".repeat(4);
 
 type LogRecord = { at: string; night: string; role: string; event: string; message: string; [key: string]: unknown };
@@ -131,7 +150,10 @@ describe("night-shift's settings", () => {
     });
     assert.equal(config.runsDir, join(root, "runs"));
     assert.equal(config.timeZone, "UTC");
+    assert.equal(config.nightAtMs, DEFAULT_NIGHT_AT_MS);
     assert.equal(config.graceMs, DEFAULT_STOP_GRACE_MS);
+    assert.equal(nightShiftConfigFromEnv({ NIGHT_AT: "23:30" }, root).nightAtMs, (23 * 60 + 30) * 60_000);
+    assert.throws(() => nightShiftConfigFromEnv({ NIGHT_AT: "late" }, root), /NIGHT_AT must be HH:MM/);
   });
 
   it("takes paths from the root, and the mode, the ports, the zone and the grace time from the environment", () => {
@@ -234,22 +256,29 @@ describe("night-shift's words", () => {
     assert.equal(parseJsonLine("Warning: something"), undefined);
   });
 
-  it("writes each line of the night's log to the night of its own time", () => {
+  it("writes each line of the night's log to the night its time belongs to, by NIGHT_AT", () => {
     const dir = mkdtempSync(join(tmpdir(), "afterlife-night-shift-log-"));
     try {
-      const shift = nightShiftLog(dir, "UTC", () => "2026-12-19T03:04:05.000Z");
+      let at = "2026-12-19T01:59:00.000Z";
+      nightShiftLog(dir, "UTC", DEFAULT_NIGHT_AT_MS, () => at)("night-shift", "child_started", "before 02:00 UTC");
+      at = "2026-12-19T03:04:05.000Z";
+      const shift = nightShiftLog(dir, "UTC", DEFAULT_NIGHT_AT_MS, () => at);
       shift("night-shift", "child_died", "the crew died (exit code 1) after 2 s", { child: "crew", exit_code: 1 });
-      const [record] = nightRecords(dir);
+      const [early, record] = nightRecords(dir);
+      assert.equal(early.night, "2026-12-19", "before 02:00 UTC: the night that runs at 02:00 today");
       assert.deepEqual(record, {
         at: "2026-12-19T03:04:05.000Z",
-        night: "2026-12-19",
+        night: "2026-12-20",
         role: "night-shift",
         event: "child_died",
         message: "the crew died (exit code 1) after 2 s",
         child: "crew",
         exit_code: 1,
       });
-      assert.equal(readFileSync(nightLogPaths(dir).text, "utf8"), "03:04:05  night-shift  the crew died (exit code 1) after 2 s\n");
+      assert.equal(
+        readFileSync(nightLogPaths(dir).text, "utf8"),
+        "01:59:00  night-shift  before 02:00 UTC\n03:04:05  night-shift  the crew died (exit code 1) after 2 s\n",
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -415,6 +444,20 @@ const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]
 process.stdout.write(JSON.stringify({ grandchild: grandchild.pid }) + "\\n");
 setInterval(() => {}, 1000);
 `,
+  // Writes what Node writes when the services cannot listen, a warning and a stack frame included, and exits with code 1.
+  dying: [
+    "process.stderr.write([",
+    '  "(node:1) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time",',
+    '  "(Use `node --trace-warnings ...` to show where the warning was created)",',
+    '  "file:///C:/afterlife/services/start-all.ts:109",',
+    '  "",',
+    `  ${JSON.stringify(EACCES)},`,
+    '  "    at Server.setupListenHandle [as _listen2] (node:net:1904:21)",',
+    '  "Node.js v22.18.0",',
+    '].join("\\n") + "\\n");',
+    "process.exitCode = 1;",
+    "",
+  ].join("\n"),
 } as const;
 
 describe("night-shift's children", () => {
@@ -510,7 +553,7 @@ describe("night-shift's children", () => {
     const counter = join(dir, "runs.txt");
     const stop = new AbortController();
     const entries: LogEntry[] = [];
-    const shift = nightShiftLog(runsDir, "UTC");
+    const shift = nightShiftLog(runsDir, "UTC", DEFAULT_NIGHT_AT_MS);
     const shifting = runNightShift({
       children: [spec("flaky", "flaky", [counter, "2"])],
       runsDir,
@@ -533,7 +576,12 @@ describe("night-shift's children", () => {
         ["night-shift", "flaky", 3, 15],
       ],
     );
-    assert.match(deaths[0].message, /^the flaky child died \(exit code 3\) after [\d.]+ m?s; starting it again in 10 ms$/);
+    // The flaky child says nothing like an error on stderr, so its last line there is the cause.
+    assert.match(deaths[0].message, /^the flaky child died \(exit code 3\) after [\d.]+ m?s: run 1 on stderr; starting it again in 10 ms$/);
+    assert.deepEqual(
+      deaths.map((death) => death.cause),
+      ["run 1 on stderr", "run 2 on stderr"],
+    );
     const restarts = records.filter((record) => record.event === "child_restarted");
     assert.deepEqual(
       restarts.map((restart) => restart.restarts),
@@ -575,7 +623,7 @@ describe("night-shift's children", () => {
     );
     const stop = new AbortController();
     const entries: LogEntry[] = [];
-    const shift = nightShiftLog(runsDir, "UTC");
+    const shift = nightShiftLog(runsDir, "UTC", DEFAULT_NIGHT_AT_MS);
     const shifting = runNightShift({
       children: [
         spec("outage", "printer", [lines], { onLine: chaosLineHandler(shift), ready: async () => true }),
@@ -588,12 +636,14 @@ describe("night-shift's children", () => {
       shift,
       log: (entry) => entries.push(entry),
     });
-    await waitFor(async () => nightRecords(runsDir).length >= 5, 30_000);
+    const chaosRecords = (): LogRecord[] => nightRecords(runsDir).filter((record) => record.role === "chaos");
+    await waitFor(async () => chaosRecords().length >= 5, 30_000);
     await waitFor(async () => entries.filter((entry) => entry.event === "child_started").length >= 2, 30_000);
     stop.abort();
     await shifting;
 
-    const chaos = nightRecords(runsDir);
+    const chaos = chaosRecords();
+    assert.equal(nightRecords(runsDir)[0]?.event, "child_waiting", "night-shift says it waits for the outage child to be ready");
     assert.deepEqual(
       chaos.map((record) => [record.role, record.event]),
       [
@@ -657,6 +707,70 @@ describe("night-shift's children", () => {
     assert.deepEqual(summary, { starts: {} });
     assert.equal(existsSync(join(dir, "never.txt")), false);
   });
+
+  it("starts nothing against services that are not up, however long they take, and says why it is still waiting", async () => {
+    const marker = join(dir, "ready.txt");
+    const stop = new AbortController();
+    const entries: LogEntry[] = [];
+    const shifting = runNightShift({
+      children: [spec("services", "dying", [], { ready: async () => existsSync(marker) }), spec("next", "stubborn")],
+      runsDir,
+      policy: { baseMs: 10, capMs: 20, healthyAfterMs: 60_000 },
+      graceMs: 300,
+      signal: stop.signal,
+      shift: nightShiftLog(runsDir, "UTC", DEFAULT_NIGHT_AT_MS),
+      log: (entry) => entries.push(entry),
+      readyPollMs: 10,
+      waitReportMs: 100,
+    });
+    const started = (child: string): boolean => entries.some((entry) => entry.event === "child_started" && entry.child === child);
+    await waitFor(async () => nightRecords(runsDir).some((record) => record.event === "child_still_waiting" && record.cause === EACCES), 30_000);
+    assert.equal(started("next"), false, "nothing starts against services that are not up");
+    writeFileSync(marker, "up\n");
+    await waitFor(async () => started("next"), 30_000);
+    stop.abort();
+    await shifting;
+
+    const records = nightRecords(runsDir);
+    assert.equal(records[0]?.event, "child_waiting");
+    assert.equal(records[0]?.message, "waiting for the services child to answer before starting the others");
+    assert.equal(records.filter((record) => record.event === "child_waiting").length, 1);
+    const death = records.find((record) => record.event === "child_died");
+    assert.equal(death?.cause, EACCES, "Node's warning and stack frame are not the cause");
+    assert.match(
+      String(death?.message),
+      /^the services child died \(exit code 1\) after [\d.]+ m?s: Error: listen EACCES: permission denied 127\.0\.0\.1:4500; starting it again in \d+ ms$/,
+    );
+    const waiting = records.find((record) => record.event === "child_still_waiting" && record.cause === EACCES);
+    assert.match(
+      String(waiting?.message),
+      /^still waiting for the services child after [\d.]+ m?s, before starting the others; its last death: Error: listen EACCES: permission denied 127\.0\.0\.1:4500 \(exit code 1\)$/,
+    );
+    assert.ok(records.some((record) => record.event === "child_ready"));
+    assert.ok(readFileSync(childLogPath(runsDir, "services"), "utf8").includes("ExperimentalWarning"), "the child's log keeps every line");
+  });
+
+  it("stops while it waits for a child, and starts nothing more", async () => {
+    const stop = new AbortController();
+    const entries: LogEntry[] = [];
+    const shifting = runNightShift({
+      children: [spec("services", "stubborn", [], { ready: async () => false }), spec("next", "stubborn")],
+      runsDir,
+      policy: { baseMs: 10, capMs: 10, healthyAfterMs: 60_000 },
+      graceMs: 300,
+      signal: stop.signal,
+      shift: nightShiftLog(runsDir, "UTC", DEFAULT_NIGHT_AT_MS),
+      log: (entry) => entries.push(entry),
+      readyPollMs: 10,
+    });
+    await waitFor(async () => nightRecords(runsDir).some((record) => record.event === "child_waiting"), 30_000);
+    stop.abort();
+    assert.deepEqual(await shifting, { starts: { services: 1 } });
+    assert.equal(
+      entries.some((entry) => entry.event === "child_started" && entry.child === "next"),
+      false,
+    );
+  });
 });
 
 describe("waiting for the services", () => {
@@ -667,17 +781,219 @@ describe("waiting for the services", () => {
     mail: "http://127.0.0.1:1",
   };
 
-  it("is over as soon as every service answers", async () => {
+  it("says yes once every service answers, and no while any does not", async () => {
     const fixture = await startShopFixture();
     try {
-      assert.equal(await waitForServices(fixture.urls, { timeoutMs: 5000 }), true);
+      assert.equal(await servicesAnswer(fixture.urls), true);
+      assert.equal(await servicesAnswer({ ...fixture.urls, mail: closed.mail }), false);
     } finally {
       await fixture.close();
     }
+    assert.equal(await servicesAnswer(closed), false);
+  });
+});
+
+describe("the service ports, before anything starts", () => {
+  let held: Server;
+  let port: number;
+
+  beforeEach(async () => {
+    held = createServer();
+    await new Promise<void>((resolveListen) => held.listen(0, "127.0.0.1", () => resolveListen()));
+    const address = held.address();
+    port = typeof address === "object" && address !== null ? address.port : 0;
   });
 
-  it("gives up after its time, or when stopped", async () => {
-    assert.equal(await waitForServices(closed, { timeoutMs: 50 }), false);
-    assert.equal(await waitForServices(closed, { timeoutMs: 60_000, signal: AbortSignal.abort() }), false);
+  afterEach(async () => {
+    await new Promise<void>((resolveClose) => held.close(() => resolveClose()));
+  });
+
+  it("binds each port and lets it go, and names the first one that cannot be bound", async () => {
+    assert.deepEqual(servicePorts(4100), [4100, 4101, 4102, 4103]);
+    assert.equal(await tryBind(0), undefined, "a free port binds");
+    const problem = await tryBind(port);
+    assert.equal(problem?.port, port);
+    assert.equal(problem?.code, "EADDRINUSE");
+    assert.deepEqual(await firstPortProblem([0, port, 0]), problem);
+    assert.equal(await firstPortProblem([]), undefined);
+  });
+
+  it("says which port, why, and how to fix it, with the netsh command for EACCES on Windows", () => {
+    const denied = { port: 4500, code: "EACCES", message: "listen EACCES: permission denied 127.0.0.1:4500" };
+    const windows = portProblemMessage(denied, "win32");
+    assert.equal(
+      windows,
+      "night-shift cannot start: the services need port 4500 on 127.0.0.1, and binding it failed with EACCES (listen EACCES: permission denied 127.0.0.1:4500). " +
+        "Set SERVICES_BASE_PORT to a port where it and the three after it are free, for example SERVICES_BASE_PORT=5100. " +
+        `Windows reserves some port ranges for itself; \`${WINDOWS_EXCLUDED_PORTS_COMMAND}\` lists them.`,
+    );
+    assert.doesNotMatch(portProblemMessage(denied, "linux"), /netsh/);
+    const taken = portProblemMessage({ port: 4100, code: "EADDRINUSE", message: "listen EADDRINUSE" }, "win32");
+    assert.match(taken, /port 4100 .* EADDRINUSE .* SERVICES_BASE_PORT .* Another program, or another night-shift, is listening there\.$/);
+    assert.doesNotMatch(taken, /netsh/);
+  });
+});
+
+describe("why a child died", () => {
+  it("shows a large exit code on Windows as signed", () => {
+    assert.equal(signedExitCode(4_294_967_295, "win32"), -1);
+    assert.equal(signedExitCode(2 ** 31, "win32"), -(2 ** 31));
+    assert.equal(signedExitCode(2 ** 31 - 1, "win32"), 2 ** 31 - 1);
+    assert.equal(signedExitCode(4_294_967_295, "linux"), 4_294_967_295);
+    assert.equal(signedExitCode(null, "win32"), null);
+    assert.equal(exitText({ code: 4_294_967_295, signal: null }, "win32"), "exit code -1");
+    assert.equal(exitText({ code: 1, signal: null }, "win32"), "exit code 1");
+  });
+
+  it("leaves Node's warnings, stack frames and blank lines out of a child's stderr", () => {
+    for (const noise of [
+      "(node:4242) ExperimentalWarning: Type Stripping is an experimental feature and might change at any time",
+      "(Use `node --trace-warnings ...` to show where the warning was created)",
+      "    at Server.setupListenHandle [as _listen2] (node:net:1904:21)",
+      "",
+      "   ",
+    ]) {
+      assert.equal(isStderrNoise(noise), true, noise);
+    }
+    assert.equal(isStderrNoise("Error: listen EACCES: permission denied 127.0.0.1:4500"), false);
+  });
+
+  it("takes the first error line of the tail as the cause, else its last line", () => {
+    const crash = [
+      "file:///C:/afterlife/services/start-all.ts:109",
+      "  closeOnSignals(await startAllFromEnv());",
+      "Error: listen EACCES: permission denied 127.0.0.1:4500",
+      "  code: 'EACCES',",
+      "Node.js v22.18.0",
+    ];
+    assert.equal(deathCause(crash), "Error: listen EACCES: permission denied 127.0.0.1:4500");
+    assert.equal(deathCause(["RangeError [ERR_OUT_OF_RANGE]: the value is out of range"]), "RangeError [ERR_OUT_OF_RANGE]: the value is out of range");
+    assert.equal(deathCause(["something odd", "  the last words  "]), "the last words");
+    assert.equal(deathCause([]), undefined);
+    const long = deathCause([`Error: ${"x".repeat(400)}`]) ?? "";
+    assert.equal(long.length, 300);
+    assert.ok(long.endsWith("..."));
+  });
+
+  it("puts the cause in the death line, and the last death in the still-waiting line", () => {
+    assert.equal(
+      deathMessage("the services", "exit code 1", 334, "Error: listen EACCES: permission denied 127.0.0.1:4500", 1000),
+      "the services died (exit code 1) after 334 ms: Error: listen EACCES: permission denied 127.0.0.1:4500; starting it again in 1 s",
+    );
+    assert.equal(deathMessage("the crew", "signal SIGKILL", 90_000, undefined, 2000), "the crew died (signal SIGKILL) after 1.5 min; starting it again in 2 s");
+    assert.equal(
+      stillWaitingMessage("the services", 120_000, { exit: "exit code 1", cause: "Error: listen EACCES" }),
+      "still waiting for the services after 2 min, before starting the others; its last death: Error: listen EACCES (exit code 1)",
+    );
+    assert.equal(
+      stillWaitingMessage("the services", 60_000, undefined),
+      "still waiting for the services after 1 min, before starting the others; it has not died",
+    );
+  });
+});
+
+describe("every outcome of an outage in the night's log", () => {
+  it("says when an outage missed, failed, or could not disrupt or restore the payment service", () => {
+    const route = chaosRouter();
+    route({ event: "outage_started", outage: 3, plan_hash: HASH, plan: { point: "after-charge" }, order_id: "ord_1_000049" });
+    const missed = route({ event: "crash_point_not_reached", outage: 3, plan_hash: HASH, order_id: "ord_1_000049", point: "after-charge", pid: 7, exit_code: 0, exit_signal: null });
+    assert.equal(missed?.message, "the outage missed: the legacy worker on order ord_1_000049 exited (exit code 0) before the kill at after-charge (plan 0123456789ab)");
+    assert.deepEqual(missed?.details, { source: "outage-generator", outage: 3, order_id: "ord_1_000049", plan_hash: HASH, pid: 7, point: "after-charge" });
+    const escaped = route({ event: "order_escaped", outage: 3, plan_hash: HASH, order_id: "ord_1_000049", status: "DONE", killed: false });
+    assert.equal(escaped?.message, "the outage missed: order ord_1_000049 finished (DONE) before the kill at after-charge (plan 0123456789ab)");
+    assert.equal(escaped?.details.point, "after-charge");
+    const gone = route({ event: "order_escaped", plan_hash: HASH, order_id: "ord_2", status: null, killed: false });
+    assert.equal(gone?.message, "the outage missed: order ord_2 is gone, not stuck, after the outage at after-charge (plan 0123456789ab)");
+    const failed = route({ event: "outage_failed", outage: 4, plan_hash: OTHER_HASH, point: "after-email", error: "no PENDING order within 300000 ms" });
+    assert.equal(failed?.message, "the outage failed at after-email (plan fedcba987654): no PENDING order within 300000 ms");
+    assert.equal(failed?.details.error, "no PENDING order within 300000 ms");
+    const failedOn = route({ event: "outage_failed", plan_hash: OTHER_HASH, order_id: "ord_3", point: "after-email", error: "the job did not reach its crash point" });
+    assert.equal(failedOn?.message, "the outage on order ord_3 failed at after-email (plan fedcba987654): the job did not reach its crash point");
+    const disrupt = route({ event: "disruption_failed", plan_hash: HASH, kind: "payments-down", error: "fetch failed" });
+    assert.equal(disrupt?.message, "could not disrupt the payment service (payments-down, plan 0123456789ab): fetch failed");
+    const restore = route({ event: "payments_restore_failed", plan_hash: HASH, kind: "search-lag", error: "fetch failed" });
+    assert.equal(restore?.message, "could not put the payment service back (plan 0123456789ab): fetch failed");
+    const atStartup = route({ event: "payments_restore_failed", reason: "startup" });
+    assert.equal(atStartup?.message, "could not put the payment service back (startup): no error given");
+  });
+});
+
+describe("a shift that crosses midnight UTC", () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "afterlife-night-shift-midnight-"));
+  });
+
+  afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+
+  it("reports every outage and resurrection of its shift at NIGHT_AT, and none of the shift before", async () => {
+    const dirs = factDirs(root);
+    const config: SchedulerConfig = { sweepEveryMs: 2 * HOUR, tickMs: HOUR, nightAtMs: DEFAULT_NIGHT_AT_MS };
+    const stop = new AbortController();
+    const virtual = virtualClock(Date.UTC(2026, 11, 18, 1, 0));
+    const giveUpAt = Date.UTC(2026, 11, 19, 6, 0);
+    const clock: LoopClock = {
+      now: virtual.now,
+      sleep: (ms, signal) => {
+        if (virtual.now() >= giveUpAt) {
+          stop.abort();
+        }
+        return virtual.sleep(ms, signal);
+      },
+    };
+    const at = (): string => new Date(clock.now()).toISOString();
+    const chaos = chaosLineHandler(nightShiftLog(dirs.runs, "UTC", config.nightAtMs, at));
+    const cycles: { night: string; at: string }[] = [];
+    const reports = new Map<string, NightFacts>();
+    const runners: SchedulerRunners = {
+      sweepCycle: async (night) => {
+        const index = cycles.length;
+        const ids = { outage: index, plan_hash: String(index).padStart(64, "0"), order_id: `ord_${index}` };
+        // An outage just before the cycle kills a legacy worker mid-job and leaves its order stuck...
+        chaos(JSON.stringify({ service: "outage-generator", event: "outage_started", ...ids, plan: { point: "after-charge" } }));
+        chaos(JSON.stringify({ service: "outage-generator", event: "worker_killed", ...ids, point: "after-charge", pid: 1000 + index }));
+        chaos(JSON.stringify({ service: "outage-generator", event: "order_stuck", ...ids, status: "PROCESSING", killed: true }));
+        // ...and the cycle brings the order back.
+        const facts = { resurrected: 1, byClass: { RESUME: 1 }, skipped: 0, failed: 0, deadLettered: 0, moneyProtectedCents: 100 };
+        await appendCycleRecord(dirs.morning, night, { at: at(), ...facts, purgatory: [] });
+        cycles.push({ night, at: at() });
+      },
+      night: async (night) => {
+        reports.set(night, await gatherFacts(night, dirs, config.nightAtMs));
+        if (night === "2026-12-19") {
+          stop.abort();
+        }
+      },
+    };
+    await runScheduler({ config, store: fileSchedulerStore(join(root, "scheduler.json")), runners, clock, signal: stop.signal, log: () => undefined });
+
+    const shift = cycles.filter((cycle) => cycle.night === "2026-12-19");
+    const before = cycles.filter((cycle) => cycle.night === "2026-12-18");
+    const midnight = "2026-12-19T00:00:00.000Z";
+    assert.ok(shift.some((cycle) => cycle.at < midnight) && shift.some((cycle) => cycle.at >= midnight), JSON.stringify(cycles));
+    assert.ok(before.length > 0, JSON.stringify(cycles));
+    assert.ok(shift.every((cycle) => cycle.at >= "2026-12-18T02:00:00.000Z" && cycle.at < "2026-12-19T02:00:00.000Z"));
+
+    const report = reports.get("2026-12-19");
+    assert.ok(report !== undefined, `the night of Dec 19 ran; nights run: ${[...reports.keys()].join(", ")}`);
+    const count = shift.length;
+    assert.equal(report.timeOfDeath.outages, count);
+    assert.deepEqual(report.timeOfDeath.outcomes, { killed: count, missed: 0, failed: 0, unknown: 0 });
+    assert.equal(report.timeOfDeath.workersDied, count);
+    assert.equal(report.timeOfDeath.startedAt, shift[0]?.at);
+    assert.equal(report.resurrection?.resurrected, count);
+    assert.equal(report.resurrection?.moneyProtectedCents, 100 * count);
+    assert.equal(report.resurrection?.parts?.cycleCount, count);
+    const markdown = coroner.render(report).markdown;
+    assert.ok(markdown.includes(`${count} outages: ${count} killed a legacy worker mid-job; ${count} workers died on the table.`), markdown);
+    assert.ok(
+      markdown.includes(`${count} orders brought back (RESUME ${count}): ${count} by the ${count} sweeps during the shift, and the night's own sweep left no summary.`),
+      markdown,
+    );
+
+    const earlier = reports.get("2026-12-18");
+    assert.equal(earlier?.timeOfDeath.outages, before.length, "the shift before has its own report");
+    assert.equal(earlier?.resurrection?.resurrected, before.length);
   });
 });

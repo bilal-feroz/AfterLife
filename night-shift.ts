@@ -8,21 +8,34 @@
 //   crew      crew/scheduler.ts      the sweep-and-resurrect cycle, and the night once per night window
 //
 // All four share one shop database (SHOP_DB, default `.afterlife/shop.db`) and
-// the services' URLs. The services start first; the others start once all four
-// services answer `GET /health`, or after READY_TIMEOUT_MS anyway.
+// the services' URLs. Before it starts anything, night-shift binds each of the
+// four service ports on 127.0.0.1 and closes it again: when one cannot be
+// bound, it exits with code 2 and one plain message on stderr naming the port,
+// the error and the fix (SERVICES_BASE_PORT). The services start first, and
+// the others start only once all four answer `GET /health`, however long that
+// takes: night-shift logs to the night's log when the wait starts, and once a
+// minute after that with the services' last death's cause. SIGINT or SIGTERM
+// still stops everything while it waits.
 //
 // A child that dies is started again after a capped backoff:
 // NIGHT_SHIFT_RESTART_MS (default 1 s), doubled for every quick death in a row,
 // at most NIGHT_SHIFT_RESTART_CAP_MS (default 60 s). A child that ran for
 // HEALTHY_AFTER_MS before it died starts the count again. Every death and
-// restart is a line of the night's log (crew/log.ts, role night-shift). A crew
-// killed mid-night resumes from its last checkpoint when it comes back.
+// restart is a line of the night's log (crew/log.ts, role night-shift), and
+// every death line names its cause: the first error line of the child's
+// stderr, Node's warnings and stack frames left out. A crew killed mid-night
+// resumes from its last checkpoint when it comes back.
 //
 // Every child's stdout and stderr are appended to `runs/<child>.log`, so
-// nothing is lost. The outage generator's outage_started, worker_killed,
-// order_stuck, double_picked, disruption_started and payments_restored lines
-// also go to the night's log, with role chaos, a readable message, and the
-// order id, plan hash and crash point in the details.
+// nothing is lost. The outage generator's lines about each outage
+// (CHAOS_EVENTS: how it started, the kill or the miss, what became of the
+// order, the payment trouble, and every failure) also go to the night's log,
+// with role chaos, a readable message, and the order id, plan hash and crash
+// point in the details.
+//
+// Night-shift's own lines and the chaos lines name the night their time
+// belongs to (crew/night-window.ts, by NIGHT_AT), so the Morning Report of a
+// night covers the whole shift before it.
 //
 // SIGINT or SIGTERM stops the children in reverse order, the services last:
 // each is asked to stop (SIGTERM; on Windows, where Node can only end a process
@@ -34,6 +47,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
+import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
@@ -48,8 +62,9 @@ import { afterlifeTimeZone } from "./crew/clerk/time.ts";
 import { modeOf, type NightMode } from "./crew/keyless.ts";
 import { nightLog, nightLogPaths, RUNS_DIR } from "./crew/log.ts";
 import { NIGHT_CRASH_ENV } from "./crew/night.ts";
+import { nightAtMsFromEnv, requireNightOfTime } from "./crew/night-window.ts";
 import { execCommand, type Exec } from "./crew/surgeon/exec.ts";
-import { errorMessage, isRecord, logLine, loopbackUrl, type LogEntry, type Logger } from "./services/kit/http.ts";
+import { errorMessage, HOST, isRecord, logLine, loopbackUrl, type LogEntry, type Logger } from "./services/kit/http.ts";
 import { isMainModule, readInteger, readText, type Env } from "./services/kit/service.ts";
 import { DEFAULT_BASE_PORT, DEFAULT_DATA_DIR, SERVICE_NAMES, type ServiceUrls } from "./services/start-all.ts";
 import { now as shopNow } from "./shop/clock.ts";
@@ -71,9 +86,18 @@ export const DEFAULT_RESTART_CAP_MS = 60_000;
 /** A child that ran this long before it died was healthy: its next restart waits the shortest time again. */
 export const HEALTHY_AFTER_MS = 60_000;
 export const DEFAULT_STOP_GRACE_MS = 10_000;
-/** How long the other children wait for the services to answer before they start anyway. */
-export const READY_TIMEOUT_MS = 30_000;
-const HEALTH_POLL_MS = 200;
+/** How often night-shift asks a child that is not ready yet whether it is. */
+export const DEFAULT_READY_POLL_MS = 200;
+/** How often night-shift says, in the night's log, that it is still waiting for a child. */
+export const DEFAULT_WAIT_REPORT_MS = 60_000;
+/** How many lines of a child's stderr night-shift keeps, Node's warnings and stack frames left out. */
+export const STDERR_TAIL_LINES = 30;
+/** The longest cause a death line quotes. */
+export const MAX_CAUSE_CHARS = 300;
+/** The exit code when a service port cannot be bound. */
+export const PORTS_EXIT_CODE = 2;
+/** Lists the port ranges Windows keeps for itself, where binding fails with EACCES. */
+export const WINDOWS_EXCLUDED_PORTS_COMMAND = "netsh interface ipv4 show excludedportrange protocol=tcp";
 const HEALTH_TIMEOUT_MS = 2000;
 const HIGHEST_PORT = 65_535;
 
@@ -83,8 +107,13 @@ export const CHAOS_EVENTS = [
   "worker_killed",
   "order_stuck",
   "double_picked",
+  "crash_point_not_reached",
+  "order_escaped",
+  "outage_failed",
   "disruption_started",
+  "disruption_failed",
   "payments_restored",
+  "payments_restore_failed",
 ] as const;
 
 export type ChaosEvent = (typeof CHAOS_EVENTS)[number];
@@ -118,6 +147,8 @@ export type NightShiftConfig = {
   runsDir: string;
   /** AFTERLIFE_TZ: the clock of the night's text log. */
   timeZone: string;
+  /** NIGHT_AT, in milliseconds after midnight UTC: which night each of night-shift's lines belongs to. */
+  nightAtMs: number;
   policy: RestartPolicy;
   graceMs: number;
 };
@@ -137,8 +168,11 @@ export type ChildSpec = {
   cwd: string;
   /** Gets every line the child prints on stdout, once the line is in the child's log. */
   onLine?: (line: string) => void;
-  /** Awaited after the child's first start, before the next child starts: true once it is ready, false when it gave up. */
-  ready?: (signal: AbortSignal) => Promise<boolean>;
+  /**
+   * Whether the child is ready now. Night-shift asks again and again after the
+   * child's first start, and starts the next child only once it says true.
+   */
+  ready?: () => Promise<boolean>;
 };
 
 /** One run of a child. */
@@ -150,6 +184,8 @@ export type RunningChild = {
   startedAtMs: number;
   /** Resolves once it has exited and all its output is in its log. Never rejects. */
   exited: Promise<ChildExit>;
+  /** The last STDERR_TAIL_LINES lines of its stderr, Node's warnings and stack frames left out. */
+  stderrTail: () => readonly string[];
 };
 
 // ---------------------------------------------------------------------------
@@ -201,7 +237,7 @@ export function requireFixedBasePort(basePort: number): number {
 /**
  * Settings from AFTERLIFE_LIVE (checked here, so a typo stops night-shift at
  * once), SHOP_DB, SERVICES_BASE_PORT, SERVICES_DATA_DIR, AFTERLIFE_TZ,
- * NIGHT_SHIFT_RESTART_MS, NIGHT_SHIFT_RESTART_CAP_MS and
+ * NIGHT_AT, NIGHT_SHIFT_RESTART_MS, NIGHT_SHIFT_RESTART_CAP_MS and
  * NIGHT_SHIFT_STOP_GRACE_MS. Relative paths are taken from `root`.
  */
 export function nightShiftConfigFromEnv(env: Env, root: string): NightShiftConfig {
@@ -215,6 +251,7 @@ export function nightShiftConfigFromEnv(env: Env, root: string): NightShiftConfi
     urls: serviceUrlsAt(basePort),
     runsDir: join(root, RUNS_DIR),
     timeZone: afterlifeTimeZone(env),
+    nightAtMs: nightAtMsFromEnv(env),
     policy: restartPolicyFromEnv(env),
     graceMs: readInteger(env, STOP_GRACE_ENV, DEFAULT_STOP_GRACE_MS),
   };
@@ -241,8 +278,8 @@ export function childLogPath(runsDir: string, name: string): string {
 
 /**
  * The four children, in the order they start: the services (ready once all
- * four answer), the traffic, the outage generator (whose stdout lines go to
- * `onChaosLine`) and the crew's scheduler.
+ * four answer, and the others wait for that), the traffic, the outage
+ * generator (whose stdout lines go to `onChaosLine`) and the crew's scheduler.
  */
 export function nightShiftChildren(config: NightShiftConfig, env: Env, onChaosLine: (line: string) => void): ChildSpec[] {
   const shared = childEnv(env, config);
@@ -256,7 +293,7 @@ export function nightShiftChildren(config: NightShiftConfig, env: Env, onChaosLi
   });
   return [
     child("services", "the services", join("services", "start-all.ts"), {
-      ready: (signal) => waitForServices(config.urls, { timeoutMs: READY_TIMEOUT_MS, signal }),
+      ready: () => servicesAnswer(config.urls),
     }),
     child("traffic", "the traffic", join("chaos", "traffic.ts")),
     child("outage", "the outage generator", join("chaos", "outage.ts"), { onLine: onChaosLine }),
@@ -267,12 +304,47 @@ export function nightShiftChildren(config: NightShiftConfig, env: Env, onChaosLi
 // ---------------------------------------------------------------------------
 // Words for the log
 
-/** How a child ended: `exit code 1`, `signal SIGKILL`. */
-export function exitText(exit: ChildExit): string {
+const TWO_TO_31 = 2 ** 31;
+const TWO_TO_32 = 2 ** 32;
+
+/**
+ * An exit code as the program meant it. Windows reports a 32-bit exit code
+ * unsigned, so a process ended with -1 (as Stop-Process ends one) reads
+ * 4294967295; on Windows a code of 2^31 or more is shown signed.
+ */
+export function signedExitCode(code: number | null, platform: NodeJS.Platform = process.platform): number | null {
+  return code !== null && platform === "win32" && code >= TWO_TO_31 && code < TWO_TO_32 ? code - TWO_TO_32 : code;
+}
+
+/** How a child ended: `exit code 1`, `signal SIGKILL`; on Windows a large exit code is shown signed. */
+export function exitText(exit: ChildExit, platform: NodeJS.Platform = process.platform): string {
   if (exit.signal !== null) {
     return `signal ${exit.signal}`;
   }
-  return exit.code === null ? "no exit status" : `exit code ${exit.code}`;
+  return exit.code === null ? "no exit status" : `exit code ${signedExitCode(exit.code, platform)}`;
+}
+
+/** Lines of a child's stderr that say nothing about why it died: Node's warnings, its stack frames, and blank lines. */
+const STDERR_NOISE: readonly RegExp[] = [/ExperimentalWarning/, /^\(Use `node --trace-warnings/, /^\s+at\s/, /^\s*$/];
+
+/** An error's first line: `Error: ...`, `RangeError [ERR_X]: ...`, `TypeError: ...`. */
+const ERROR_LINE = /^\s*(?:[A-Z]\w*)?Error\b/;
+
+/** Whether a stderr line is left out of a child's tail. */
+export function isStderrNoise(line: string): boolean {
+  return STDERR_NOISE.some((pattern) => pattern.test(line));
+}
+
+/**
+ * Why a child died, from the tail of its stderr: the first error line, else
+ * the last line; undefined when it said nothing. Cut to MAX_CAUSE_CHARS.
+ */
+export function deathCause(tail: readonly string[]): string | undefined {
+  const line = (tail.find((candidate) => ERROR_LINE.test(candidate)) ?? tail.at(-1))?.trim();
+  if (line === undefined || line === "") {
+    return undefined;
+  }
+  return line.length > MAX_CAUSE_CHARS ? `${line.slice(0, MAX_CAUSE_CHARS - 3)}...` : line;
 }
 
 function tenths(value: number): number {
@@ -299,13 +371,14 @@ export function parseJsonLine(line: string): LogEntry | undefined {
 
 /**
  * The night's log for a process that runs for days: each line goes to the
- * night of its own time (its UTC date, as the scheduler's sweep cycle names
- * it), in `dir`, its text clock read in `timeZone`.
+ * night its time belongs to (crew/night-window.ts, the window opening at
+ * `nightAtMs`, as the scheduler's sweep cycles name theirs), in `dir`, its text
+ * clock read in `timeZone`.
  */
-export function nightShiftLog(dir: string, timeZone: string, now: () => string = shopNow): ShiftLog {
+export function nightShiftLog(dir: string, timeZone: string, nightAtMs: number, now: () => string = shopNow): ShiftLog {
   return (role, event, message, details) => {
     const at = now();
-    nightLog({ night: at.slice(0, 10), dir, timeZone, now: () => at })(role, event, message, details);
+    nightLog({ night: requireNightOfTime(at, nightAtMs), dir, timeZone, now: () => at })(role, event, message, details);
   };
 }
 
@@ -318,7 +391,7 @@ export type ChaosLine = { event: ChaosEvent; message: string; details: Record<st
 type ChaosFacts = { entry: LogEntry; order: string; point: string; plan: string };
 
 /** The fields of an outage line the night's log keeps, besides the crash point. */
-const KEPT_DETAILS = ["outage", "order_id", "plan_hash", "pid", "status", "kind", "duration_ms", "killed", "reason"] as const;
+const KEPT_DETAILS = ["outage", "order_id", "plan_hash", "pid", "status", "kind", "duration_ms", "killed", "reason", "error"] as const;
 
 function isChaosEvent(value: unknown): value is ChaosEvent {
   return (CHAOS_EVENTS as readonly unknown[]).includes(value);
@@ -375,6 +448,30 @@ function restoredMessage(entry: LogEntry, plan: string): string {
   return `the payment service is ${state}${reason === undefined ? "" : ` (${reason})`}`;
 }
 
+function errorOf(entry: LogEntry): string {
+  return textOf(entry.error) ?? "no error given";
+}
+
+/** How the worker of an outage that missed ended, from its line's exit code and signal. */
+function workerExitOf(entry: LogEntry): string {
+  const code = typeof entry.exit_code === "number" ? entry.exit_code : null;
+  const signal = typeof entry.exit_signal === "string" ? (entry.exit_signal as NodeJS.Signals) : null;
+  return exitText({ code, signal });
+}
+
+function escapedMessage({ entry, order, point, plan }: ChaosFacts): string {
+  const status = textOf(entry.status);
+  if (status === "DONE" || status === "FAILED") {
+    return `the outage missed: order ${order} finished (${status}) before the kill at ${point} (${plan})`;
+  }
+  return `the outage missed: order ${order} is ${status ?? "gone"}, not stuck, after the outage at ${point} (${plan})`;
+}
+
+function restoreFailedMessage(entry: LogEntry, plan: string): string {
+  const which = entry.plan_hash === undefined ? (textOf(entry.reason) ?? "no outage named") : plan;
+  return `could not put the payment service back (${which}): ${errorOf(entry)}`;
+}
+
 const CHAOS_MESSAGES: Readonly<Record<ChaosEvent, (facts: ChaosFacts) => string>> = {
   outage_started: ({ entry, order, point, plan }) =>
     `outage: a legacy worker takes order ${order}, to be SIGKILLed at ${point} (${plan})${disruptionNote(entry.disruption)}`,
@@ -383,8 +480,16 @@ const CHAOS_MESSAGES: Readonly<Record<ChaosEvent, (facts: ChaosFacts) => string>
   order_stuck: ({ order, point, plan }) => `order ${order} is stuck in PROCESSING after the kill at ${point} (${plan})`,
   double_picked: ({ entry, order, plan }) =>
     `order ${order} was picked by two legacy workers at once; the other one ended it ${textOf(entry.status) ?? "(status unknown)"} (${plan})`,
+  crash_point_not_reached: ({ entry, order, point, plan }) =>
+    `the outage missed: the legacy worker on order ${order} exited (${workerExitOf(entry)}) before the kill at ${point} (${plan})`,
+  order_escaped: escapedMessage,
+  outage_failed: ({ entry, order, point, plan }) =>
+    `the outage${entry.order_id === undefined ? "" : ` on order ${order}`} failed at ${point} (${plan}): ${errorOf(entry)}`,
   disruption_started: ({ entry, plan }) => disruptionMessage(entry, plan),
+  disruption_failed: ({ entry, plan }) =>
+    `could not disrupt the payment service (${textOf(entry.kind) ?? "unknown disruption"}, ${plan}): ${errorOf(entry)}`,
   payments_restored: ({ entry, plan }) => restoredMessage(entry, plan),
+  payments_restore_failed: ({ entry, plan }) => restoreFailedMessage(entry, plan),
 };
 
 /** The source, every KEPT_DETAILS field the entry has, the crash point and the search lag, when known. */
@@ -406,9 +511,9 @@ function chaosDetails(entry: LogEntry, point: string | undefined): Record<string
 }
 
 /**
- * Turns the outage generator's log entries into the night's log lines: the
- * six CHAOS_EVENTS, each with a readable message and its order id, plan hash
- * and crash point; undefined for anything else. It remembers each plan's crash
+ * Turns the outage generator's log entries into the night's log lines: every
+ * one of CHAOS_EVENTS, each with a readable message and its order id, plan
+ * hash and crash point; undefined for anything else. It remembers each plan's crash
  * point, so a line that does not carry it (order_stuck, say) still names it.
  */
 export function chaosRouter(): (entry: LogEntry) => ChaosLine | undefined {
@@ -484,19 +589,27 @@ export function startChild(spec: ChildSpec, options: StartOptions): RunningChild
       append(`night-shift could not pass on the line above: ${errorMessage(error)}`);
     }
   });
-  forEachLine(child.stderr, append);
+  const tail: string[] = [];
+  forEachLine(child.stderr, (line) => {
+    append(line);
+    if (!isStderrNoise(line)) {
+      tail.push(line);
+      tail.splice(0, Math.max(0, tail.length - STDERR_TAIL_LINES));
+    }
+  });
   const exited = new Promise<ChildExit>((resolveExit) => {
     child.once("close", (code: number | null, signal: NodeJS.Signals | null) => resolveExit({ code, signal }));
     // `on`, not `once`: a second error event with no listener would end night-shift.
     child.on("error", (error) => {
       append(`night-shift: ${spec.name}: ${error.message}`);
+      tail.push(`Error: ${error.message}`);
       if (child.pid === undefined) {
         // It never started, so it will never close.
         resolveExit({ code: null, signal: null });
       }
     });
   });
-  return { spec, child, pid: child.pid, startedAtMs: options.nowMs, exited };
+  return { spec, child, pid: child.pid, startedAtMs: options.nowMs, exited, stderrTail: () => [...tail] };
 }
 
 /**
@@ -556,18 +669,60 @@ export async function servicesAnswer(urls: ServiceUrls): Promise<boolean> {
   return answers.every((answer) => answer);
 }
 
-export type ServicesWait = { timeoutMs: number; signal?: AbortSignal; clock?: LoopClock };
+// ---------------------------------------------------------------------------
+// The service ports, before anything starts
 
-/** Ask every service for its health until all of them answer (true), or until `timeoutMs` has passed or the signal aborts (false). */
-export async function waitForServices(urls: ServiceUrls, wait: ServicesWait): Promise<boolean> {
-  const clock = wait.clock ?? systemLoopClock;
-  const giveUpAt = clock.now() + wait.timeoutMs;
-  while (!(await servicesAnswer(urls))) {
-    if (clock.now() >= giveUpAt || !(await clock.sleep(HEALTH_POLL_MS, wait.signal))) {
-      return false;
+/** A port that cannot be bound, and why. */
+export type PortProblem = { port: number; code: string; message: string };
+
+/** The four service ports from `basePort`, in services/start-all.ts's order. */
+export function servicePorts(basePort: number): number[] {
+  return SERVICE_NAMES.map((_name, index) => basePort + index);
+}
+
+/** Bind `port` on `host` and close it again: undefined when that worked, else why it did not. */
+export function tryBind(port: number, host: string = HOST): Promise<PortProblem | undefined> {
+  return new Promise((resolveBind) => {
+    const server = createServer();
+    server.once("error", (error: NodeJS.ErrnoException) => {
+      resolveBind({ port, code: error.code ?? "UNKNOWN", message: error.message });
+    });
+    server.listen(port, host, () => {
+      server.close(() => resolveBind(undefined));
+    });
+  });
+}
+
+/** The first of `ports` that cannot be bound on 127.0.0.1, tried in order; undefined when all of them can. */
+export async function firstPortProblem(ports: readonly number[]): Promise<PortProblem | undefined> {
+  for (const port of ports) {
+    const problem = await tryBind(port);
+    if (problem !== undefined) {
+      return problem;
     }
   }
-  return true;
+  return undefined;
+}
+
+/** One plain message: the port, the error, and the fix, SERVICES_BASE_PORT; on Windows, for EACCES, where to see the reserved ports. */
+export function portProblemMessage(problem: PortProblem, platform: NodeJS.Platform = process.platform): string {
+  const sentences = [
+    `night-shift cannot start: the services need port ${problem.port} on ${HOST}, and binding it failed with ${problem.code} (${problem.message}).`,
+    "Set SERVICES_BASE_PORT to a port where it and the three after it are free, for example SERVICES_BASE_PORT=5100.",
+  ];
+  if (problem.code === "EADDRINUSE") {
+    sentences.push("Another program, or another night-shift, is listening there.");
+  }
+  if (problem.code === "EACCES" && platform === "win32") {
+    sentences.push(`Windows reserves some port ranges for itself; \`${WINDOWS_EXCLUDED_PORTS_COMMAND}\` lists them.`);
+  }
+  return sentences.join(" ");
+}
+
+/** The message to exit with when one of the four service ports from `basePort` cannot be bound; undefined when all can. */
+export async function checkServicePorts(basePort: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+  const problem = await firstPortProblem(servicePorts(basePort));
+  return problem === undefined ? undefined : portProblemMessage(problem, platform);
 }
 
 // ---------------------------------------------------------------------------
@@ -593,6 +748,10 @@ export type NightShiftOptions = {
   platform?: NodeJS.Platform;
   /** Runs taskkill on Windows. */
   exec?: Exec;
+  /** How often a child that is not ready is asked again. Default DEFAULT_READY_POLL_MS. */
+  readyPollMs?: number;
+  /** How often the night's log hears that night-shift is still waiting for a child. Default DEFAULT_WAIT_REPORT_MS, a minute. */
+  waitReportMs?: number;
 };
 
 /** How many times each child was started. */
@@ -609,8 +768,12 @@ type Supervision = {
   clock: LoopClock;
   platform: NodeJS.Platform;
   exec: Exec;
+  readyPollMs: number;
+  waitReportMs: number;
   running: Map<string, RunningChild>;
   starts: Map<string, number>;
+  /** Each child's last death: how it ended, and why. */
+  lastDeaths: Map<string, { exit: string; cause: string | undefined }>;
 };
 
 /** One of night-shift's own JSON lines. */
@@ -636,19 +799,28 @@ function launch(spec: ChildSpec, sup: Supervision): RunningChild {
   return running;
 }
 
+/** The death line's words: how the child ended, after how long, why (when its stderr says), and when it starts again. */
+export function deathMessage(label: string, exit: string, ranMs: number, cause: string | undefined, delayMs: number): string {
+  const why = cause === undefined ? "" : `: ${cause}`;
+  return `${label} died (${exit}) after ${durationText(ranMs)}${why}; starting it again in ${durationText(delayMs)}`;
+}
+
 function logDeath(running: RunningChild, exit: ChildExit, ranMs: number, delayMs: number, sup: Supervision): void {
   const { spec } = running;
+  const cause = deathCause(running.stderrTail());
+  const ended = exitText(exit, sup.platform);
   const fields = {
     child: spec.name,
     pid: running.pid,
-    exit_code: exit.code,
+    exit_code: signedExitCode(exit.code, sup.platform),
     exit_signal: exit.signal,
     ran_ms: ranMs,
     restart_in_ms: delayMs,
+    ...(cause === undefined ? {} : { cause }),
   };
+  sup.lastDeaths.set(spec.name, { exit: ended, cause });
   sup.log(ownLine("child_died", fields));
-  const message = `${spec.label} died (${exitText(exit)}) after ${durationText(ranMs)}; starting it again in ${durationText(delayMs)}`;
-  sup.shift(NIGHT_SHIFT_ROLE, "child_died", message, fields);
+  sup.shift(NIGHT_SHIFT_ROLE, "child_died", deathMessage(spec.label, ended, ranMs, cause, delayMs), fields);
 }
 
 /** Run `spec`, and start it again after every death, until the night shift stops. */
@@ -705,15 +877,59 @@ async function stopAll(children: readonly ChildSpec[], sup: Supervision): Promis
   }
 }
 
+async function isReady(spec: ChildSpec, sup: Supervision): Promise<boolean> {
+  try {
+    return (await spec.ready?.()) ?? true;
+  } catch (error) {
+    sup.log(ownLine("child_ready_check_failed", { child: spec.name, error: errorMessage(error) }));
+    return false;
+  }
+}
+
+/** The still-waiting line's words, with the child's last death and its cause when it has died. */
+export function stillWaitingMessage(label: string, waitedMs: number, death: { exit: string; cause: string | undefined } | undefined): string {
+  const last = death === undefined ? "it has not died" : `its last death: ${death.cause ?? "no error on its stderr"} (${death.exit})`;
+  return `still waiting for ${label} after ${durationText(waitedMs)}, before starting the others; ${last}`;
+}
+
+/**
+ * Ask the child whether it is ready until it says yes, however long that takes,
+ * or until the night shift stops. The night's log hears when the wait starts,
+ * and every `waitReportMs` after that, with the child's last death's cause.
+ */
 async function awaitReady(spec: ChildSpec, sup: Supervision): Promise<void> {
   if (spec.ready === undefined) {
     return;
   }
-  try {
-    const ready = await spec.ready(sup.signal);
-    sup.log(ownLine(ready ? "child_ready" : "child_not_ready", { child: spec.name }));
-  } catch (error) {
-    sup.log(ownLine("child_not_ready", { child: spec.name, error: errorMessage(error) }));
+  const startedAt = sup.clock.now();
+  let reports = 0;
+  sup.shift(NIGHT_SHIFT_ROLE, "child_waiting", `waiting for ${spec.label} to answer before starting the others`, { child: spec.name });
+  while (!sup.signal.aborted) {
+    if (await isReady(spec, sup)) {
+      const waitedMs = sup.clock.now() - startedAt;
+      sup.log(ownLine("child_ready", { child: spec.name, waited_ms: waitedMs }));
+      if (reports > 0) {
+        sup.shift(NIGHT_SHIFT_ROLE, "child_ready", `${spec.label}: ready after ${durationText(waitedMs)}; starting the others`, {
+          child: spec.name,
+          waited_ms: waitedMs,
+        });
+      }
+      return;
+    }
+    const waitedMs = sup.clock.now() - startedAt;
+    if (waitedMs >= (reports + 1) * sup.waitReportMs) {
+      reports += 1;
+      const death = sup.lastDeaths.get(spec.name);
+      sup.shift(NIGHT_SHIFT_ROLE, "child_still_waiting", stillWaitingMessage(spec.label, waitedMs, death), {
+        child: spec.name,
+        waited_ms: waitedMs,
+        starts: sup.starts.get(spec.name) ?? 0,
+        ...(death?.cause === undefined ? {} : { cause: death.cause }),
+      });
+    }
+    if (!(await sup.clock.sleep(sup.readyPollMs, sup.signal))) {
+      return;
+    }
   }
 }
 
@@ -727,9 +943,10 @@ function untilAborted(signal: AbortSignal): Promise<void> {
 }
 
 /**
- * Start every child in order, each after the one before it is ready, keep
+ * Start every child in order, each only once the one before it is ready, keep
  * them running (restarting any that dies, after the policy's backoff) until
- * the signal aborts, then stop them in reverse order. Resolves once every
+ * the signal aborts, then stop them in reverse order. A signal that aborts
+ * while night-shift waits for a child starts nothing more. Resolves once every
  * child has exited.
  */
 export async function runNightShift(options: NightShiftOptions): Promise<NightShiftSummary> {
@@ -744,8 +961,11 @@ export async function runNightShift(options: NightShiftOptions): Promise<NightSh
     clock: options.clock ?? systemLoopClock,
     platform: options.platform ?? process.platform,
     exec: options.exec ?? execCommand,
+    readyPollMs: options.readyPollMs ?? DEFAULT_READY_POLL_MS,
+    waitReportMs: options.waitReportMs ?? DEFAULT_WAIT_REPORT_MS,
     running: new Map(),
     starts: new Map(),
+    lastDeaths: new Map(),
   };
   const supervisors: Promise<void>[] = [];
   for (const spec of options.children) {
@@ -792,7 +1012,14 @@ export function startMessage(mode: NightMode, children: readonly ChildSpec[]): s
 async function main(): Promise<void> {
   const env = process.env;
   const config = nightShiftConfigFromEnv(env, ROOT);
-  const shift = nightShiftLog(config.runsDir, config.timeZone);
+  const ports = await checkServicePorts(config.basePort);
+  if (ports !== undefined) {
+    process.stderr.write(`${ports}\n`);
+    logLine(ownLine("night_shift_failed", { error: ports, ports: servicePorts(config.basePort) }));
+    process.exitCode = PORTS_EXIT_CODE;
+    return;
+  }
+  const shift = nightShiftLog(config.runsDir, config.timeZone, config.nightAtMs);
   const children = nightShiftChildren(config, env, chaosLineHandler(shift));
   const stop = new AbortController();
   const force = new AbortController();
