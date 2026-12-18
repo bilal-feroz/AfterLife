@@ -4,22 +4,36 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentWorkflowCheckpoint, AgentWorkflowStreamEvent } from "@future-agi/omega-core";
-import { CRASH_POINT_ENV, type CrashpointHooks, type PausePoint } from "../../../chaos/crashpoints.ts";
+import {
+  CRASH_POINT_ENV,
+  parseCrashPlan,
+  type CrashpointHooks,
+  type HoldPoint,
+  type PausePoint,
+} from "../../../chaos/crashpoints.ts";
+import { heldReplyFor, heldTokens, releaseHeld } from "../../../chaos/harness.ts";
+import { brokenInvariants, checkInvariants } from "../../../chaos/invariants.ts";
+import { takeSnapshot } from "../../../chaos/snapshot.ts";
+import { waitFor } from "../../../services/kit/testing.ts";
+import type { ServiceClients } from "../../clients.ts";
 import { getOrder, insertOrder, listEvents, setStatus, type NewOrder } from "../../db.ts";
 import { startShopFixture, type ShopFixture } from "../../testing.ts";
+import { legacyChargeRequest } from "../legacy/fulfil-order.ts";
 import {
   checkpointSaver,
   fulfilOrderNaive,
+  lookThenAct,
   NAIVE_ACTOR,
   NAIVE_STEPS,
   NAIVE_WORKFLOW_ID,
   naiveCheckpointPath,
+  naiveIdempotencyKey,
   naiveWorkflow,
   orderIdOf,
   readCheckpoint,
   writeCheckpoint,
 } from "./fulfil-order.naive.ts";
-import { durableDirFor, type DurableJobContext } from "./kit.ts";
+import { durableDirFor, type DurableJobContext, type DurableOutcome } from "./kit.ts";
 
 const ORDER: NewOrder = {
   id: "ord_1",
@@ -42,7 +56,47 @@ const CHECKPOINT: AgentWorkflowCheckpoint = {
   state: { input: { orderId: "ord_1" } },
 };
 
+const DONE: DurableOutcome = { orderId: "ord_1", status: "DONE" };
+
 type Stop = { hooks: CrashpointHooks; reached: Promise<void> };
+
+/** An effect call the job made, and the Idempotency-Key it sent. */
+type Call = [call: string, idempotencyKey: string | undefined];
+
+/** `clients`, recording every effect call into `calls` before passing it on. */
+function recordingCalls(clients: ServiceClients, calls: Call[]): ServiceClients {
+  const { inventory, payments, shipping, mail } = clients;
+  return {
+    inventory: {
+      ...inventory,
+      reserve: (input, options) => {
+        calls.push(["reserve", options?.idempotencyKey]);
+        return inventory.reserve(input, options);
+      },
+    },
+    payments: {
+      ...payments,
+      createCharge: (input, options) => {
+        calls.push(["createCharge", options?.idempotencyKey]);
+        return payments.createCharge(input, options);
+      },
+    },
+    shipping: {
+      ...shipping,
+      createShipment: (input, options) => {
+        calls.push(["createShipment", options?.idempotencyKey]);
+        return shipping.createShipment(input, options);
+      },
+    },
+    mail: {
+      ...mail,
+      sendMessage: (input, options) => {
+        calls.push(["sendMessage", options?.idempotencyKey]);
+        return mail.sendMessage(input, options);
+      },
+    },
+  };
+}
 
 /**
  * Crash hooks that stop the job at `point` for good, as a kill would: the
@@ -92,6 +146,37 @@ describe("orderIdOf", () => {
     assert.throws(() => orderIdOf({}), /orderId must be a non-empty string/);
     assert.throws(() => orderIdOf({ orderId: "" }), /orderId/);
     assert.throws(() => orderIdOf({ orderId: 7 }), /orderId/);
+  });
+});
+
+describe("naiveIdempotencyKey", () => {
+  it("derives the key from the step and the order id only", () => {
+    assert.equal(naiveIdempotencyKey("charge_card", "ord_1"), "charge_card:ord_1");
+    assert.equal(naiveIdempotencyKey("charge_card", "ord_1"), naiveIdempotencyKey("charge_card", "ord_1"));
+    assert.notEqual(naiveIdempotencyKey("charge_card", "ord_1"), naiveIdempotencyKey("charge_card", "ord_2"));
+  });
+});
+
+describe("lookThenAct", () => {
+  it("reuses what the look finds and does not act", async () => {
+    let acted = 0;
+    const effect = await lookThenAct(
+      async () => "found",
+      async () => {
+        acted++;
+        return "made";
+      },
+    );
+    assert.deepEqual(effect, { record: "found", reused: true });
+    assert.equal(acted, 0);
+  });
+
+  it("acts when the look finds nothing", async () => {
+    const effect = await lookThenAct(
+      async () => undefined,
+      async () => "made",
+    );
+    assert.deepEqual(effect, { record: "made", reused: false });
   });
 });
 
@@ -167,6 +252,39 @@ describe("fulfilOrderNaive", () => {
     ];
   }
 
+  async function broken(orderId: string): Promise<string[]> {
+    return brokenInvariants(checkInvariants(await takeSnapshot(orderId, fixture.db, fixture.clients)));
+  }
+
+  /**
+   * Start the job with the service holding its reply at `point`, as a kill
+   * there leaves it: the effect landed and the job never heard back. Then
+   * restart it the way the crash matrix does and check that nothing happened
+   * twice. Last, let the stalled first attempt hear back: it repeats nothing
+   * either.
+   */
+  async function loseReplyThenResume(point: HoldPoint): Promise<void> {
+    insertOrder(fixture.db, ORDER);
+    const held = heldReplyFor(parseCrashPlan(point), fixture.urls);
+    assert.ok(held !== undefined);
+    const first = fulfilOrderNaive(ctx({ env: { [CRASH_POINT_ENV]: point } }), ORDER.id);
+    first.catch(() => {});
+    await waitFor(async () => (await heldTokens(held.url)).includes(held.token));
+
+    assert.deepEqual(await fulfilOrderNaive(ctx(), ORDER.id), DONE);
+    assert.deepEqual(await counts(ORDER.id), [1, 1, 1, 1]);
+    assert.deepEqual(await broken(ORDER.id), []);
+
+    assert.equal(await releaseHeld(held.url, held.token), true);
+    assert.deepEqual(await first, DONE);
+    assert.deepEqual(await counts(ORDER.id), [1, 1, 1, 1]);
+    assert.deepEqual(await broken(ORDER.id), []);
+    assert.deepEqual(
+      listEvents(fixture.db, ORDER.id).map((entry) => entry.event),
+      ["started", "fulfilled"],
+    );
+  }
+
   it("fulfils an order, checkpointing as it goes", async () => {
     insertOrder(fixture.db, ORDER);
     const outcome = await fulfilOrderNaive(ctx(), ORDER.id);
@@ -204,6 +322,51 @@ describe("fulfilOrderNaive", () => {
       listEvents(fixture.db, ORDER.id).map((entry) => entry.event),
       ["started", "fulfilled"],
     );
+  });
+
+  it("charges once when the charge's reply is lost and the step runs again on resume", async () => {
+    await loseReplyThenResume("after-charge-before-ack");
+  });
+
+  it("ships once when the shipment's reply is lost and the step runs again on resume", async () => {
+    await loseReplyThenResume("after-shipment-before-ack");
+  });
+
+  it("sends every effect call an idempotency key derived from its step and the order id", async () => {
+    insertOrder(fixture.db, ORDER);
+    const calls: Call[] = [];
+
+    const outcome = await fulfilOrderNaive({ ...ctx(), clients: recordingCalls(fixture.clients, calls) }, ORDER.id);
+
+    assert.deepEqual(outcome, DONE);
+    assert.deepEqual(calls, [
+      ["reserve", "reserve_stock:ord_1"],
+      ["createCharge", "charge_card:ord_1"],
+      ["createShipment", "create_shipment:ord_1"],
+      ["sendMessage", "send_email:ord_1"],
+    ]);
+  });
+
+  it("looks before it charges, and reuses a charge it finds", async () => {
+    const order = insertOrder(fixture.db, ORDER);
+    // The card was charged by an attempt whose reply was lost.
+    const { charge: earlier } = await fixture.clients.payments.createCharge(
+      legacyChargeRequest(order, { tagCharges: true }),
+    );
+    const calls: Call[] = [];
+
+    const outcome = await fulfilOrderNaive({ ...ctx(), clients: recordingCalls(fixture.clients, calls) }, ORDER.id);
+
+    assert.deepEqual(outcome, DONE);
+    assert.deepEqual(
+      calls.map(([call]) => call),
+      ["reserve", "createShipment", "sendMessage"],
+    );
+    assert.deepEqual(
+      (await fixture.clients.payments.listCharges({ order_id: ORDER.id })).map((charge) => charge.id),
+      [earlier.id],
+    );
+    assert.deepEqual(await broken(ORDER.id), []);
   });
 
   it("marks the order FAILED and undoes nothing when a step fails", async () => {
