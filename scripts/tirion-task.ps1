@@ -11,14 +11,15 @@
 .EXAMPLE
   ./scripts/tirion-task.ps1 -Task T01-skeleton-and-shop-db
   ./scripts/tirion-task.ps1 -Task T02-payments-service -Prompt "Also add a test for refunds of refunded charges."
+  ./scripts/tirion-task.ps1 -Task T09-surgeon-tirion-subagent -ReviewNotes docs/build-log/T09-surgeon-tirion-subagent.review-1.md
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Task,
   [string]$Prompt = '',
   [int]$TimeoutSeconds = 3600,
-  # Send -Prompt to the same session as review notes instead of starting the spec again.
-  [switch]$FollowUp,
-  # A folder holding node.exe 22.18 or later, put first on PATH for Tirion's shell.
+  # A review round: send the notes in this file to the same Tirion session instead of starting the spec again.
+  [string]$ReviewNotes = '',
+  # A folder holding node.exe 22.18 or later, put first on PATH.
   [string]$NodeDir = $env:AFTERLIFE_NODE_DIR
 )
 
@@ -39,21 +40,30 @@ $logDir = Join-Path $root 'docs/build-log'
 New-Item -ItemType Directory -Force $logDir | Out-Null
 $sessionId = "build-$Task".ToLower()
 
-if ($FollowUp) {
-  # A review round: the same Tirion session gets the reviewer's notes and fixes its own work.
-  $instruction = "Review notes on your work for docs/tasks/$Task.md. Fix every point, keep AGENTS.md, and run npm test and npm run typecheck before you finish. $Prompt"
-  $result = Join-Path $logDir ("$Task.review-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+# Tirion's shell tool is denied: on this Windows machine its process launcher leaves every
+# command suspended, so each one hung until it timed out. Tirion writes the code and the
+# tests; the reviewer runs them and sends the results back to the same session.
+$noShell = 'Your shell tool is turned off for this run because its process launcher hangs on this machine. Do not try to run commands. Write the code and its tests with care; a reviewer runs npm run typecheck and npm test and sends you the results.'
+
+if ($ReviewNotes) {
+  if (-not (Test-Path $ReviewNotes)) { throw "No review notes at $ReviewNotes" }
+  $notes = (Resolve-Path $ReviewNotes).Path
+  $instruction = "A reviewer checked your work for docs/tasks/$Task.md. Read the review notes in $notes and fix every point. Keep AGENTS.md. $noShell $Prompt"
+  $result = Join-Path $logDir ([System.IO.Path]::GetFileNameWithoutExtension($ReviewNotes) + '.json')
 } else {
-  $instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. Run npm test and npm run typecheck before you finish. If a PowerShell command hangs, stop it and run it through cmd /c instead. $Prompt"
+  $instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. $noShell $Prompt"
   $result = Join-Path $logDir "$Task.json"
 }
 
-# The OS shell sandbox is off because on Windows it stops node's test runner from starting
-# its child processes. Network stays limited to the npm registry.
-& $bin --cd $root --prompt $instruction --format result-json --access workspace --shell-sandbox off `
-  --allow-network=registry.npmjs.org --session-id $sessionId --resume-existing --timeout $TimeoutSeconds |
-  Set-Content -Encoding utf8 $result
-$exitCode = $LASTEXITCODE
+Push-Location $root
+try {
+  & $bin --cd $root --prompt $instruction --format result-json --access workspace --deny-tool shell `
+    --session-id $sessionId --resume-existing --timeout $TimeoutSeconds |
+    Set-Content -Encoding utf8 $result
+  $exitCode = $LASTEXITCODE
+} finally {
+  Pop-Location
+}
 
 # Keep a readable copy of the whole session next to the receipt.
 $session = (Get-Content -Raw $result | ConvertFrom-Json).session_id
