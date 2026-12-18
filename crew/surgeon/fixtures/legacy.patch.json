@@ -1,0 +1,10 @@
+{
+  "description": "The fix the fake Tirion applies for the job `legacy`: the charge looks before it acts and sends an idempotency key.",
+  "files": [
+    {
+      "path": "shop/jobs/legacy/fulfil-order.ts",
+      "before": "legacy-job.before.txt",
+      "after": "legacy-job.after.txt"
+    }
+  ]
+}

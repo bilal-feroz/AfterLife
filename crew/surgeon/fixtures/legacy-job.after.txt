@@ -1,0 +1,16 @@
+// The legacy order job, as the Surgeon's tests seed it: reserve, charge, ship,
+// email. The charge looks before it acts and sends an idempotency key.
+
+export async function fulfilOrder(order, services) {
+  await services.inventory.reserve(order.id, order.sku, order.quantity);
+  const charged = await services.payments.listCharges({ order_id: order.id });
+  if (charged.length === 0) {
+    await services.payments.createCharge(
+      { amount_cents: order.amountCents, customer: order.customer, metadata: { order_id: order.id } },
+      { idempotencyKey: `charge-card:${order.id}` },
+    );
+  }
+  await services.shipping.create(order.id, order.address);
+  await services.mail.send(order.customer, `Order ${order.id} is on its way`);
+  return "DONE";
+}

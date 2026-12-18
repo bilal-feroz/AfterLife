@@ -1,0 +1,13 @@
+// The legacy order job, as the Surgeon's tests seed it: reserve, charge, ship,
+// email. The charge carries no idempotency key and no order id.
+
+export async function fulfilOrder(order, services) {
+  await services.inventory.reserve(order.id, order.sku, order.quantity);
+  await services.payments.createCharge({
+    amount_cents: order.amountCents,
+    customer: order.customer,
+  });
+  await services.shipping.create(order.id, order.address);
+  await services.mail.send(order.customer, `Order ${order.id} is on its way`);
+  return "DONE";
+}
