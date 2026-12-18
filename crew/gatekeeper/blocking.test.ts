@@ -73,8 +73,19 @@ describe("blocking issues", () => {
     assert.equal(highestSeverity(issues), "CRITICAL");
     assert.equal(highestSeverity([...issues].reverse()), "CRITICAL");
     assert.equal(highestSeverity([issue("MINOR"), issue("INFO")]), "MINOR");
-    assert.equal(highestSeverity([]), undefined);
+    assert.equal(highestSeverity([issue("INFO", ["MEDIUM"])]), "MEDIUM");
     assert.deepEqual(blockingIssues([issue("MINOR"), issue("INFO", ["LOW"])]), []);
+  });
+
+  it("has no highest severity and no blocking issues for an empty list", () => {
+    assert.equal(highestSeverity([]), undefined);
+    assert.deepEqual(blockingIssues([]), []);
+  });
+
+  it("starts from the issue's own severity when it has no impacts", () => {
+    assert.equal(effectiveSeverity(issue("INFO")), "INFO");
+    assert.equal(effectiveSeverity(issue("")), "");
+    assert.equal(effectiveSeverity(issue("", ["LOW"])), "LOW");
   });
 
   it("describes the rule in words", () => {

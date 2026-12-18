@@ -41,7 +41,7 @@ export function moreSevere(a: string, b: string): string {
 
 /** The issue's most serious severity: its own, or one of its impacts'. */
 export function effectiveSeverity(issue: SonarIssue): string {
-  return issue.impacts.map((impact) => impact.severity).reduce(moreSevere, issue.severity);
+  return issue.impacts.reduce((worst, impact) => moreSevere(worst, impact.severity), issue.severity);
 }
 
 export function isBlocking(issue: SonarIssue): boolean {
@@ -49,11 +49,18 @@ export function isBlocking(issue: SonarIssue): boolean {
 }
 
 export function blockingIssues(issues: readonly SonarIssue[]): SonarIssue[] {
-  return issues.filter(isBlocking);
+  return issues.filter((issue) => isBlocking(issue));
 }
 
-/** The most serious effective severity among `issues`; `undefined` when there are none. */
+/**
+ * The most serious effective severity among `issues`; `undefined` when there
+ * are none. The first issue's severity is the starting value, so an empty list
+ * returns before anything is reduced.
+ */
 export function highestSeverity(issues: readonly SonarIssue[]): string | undefined {
-  const severities = issues.map(effectiveSeverity);
-  return severities.length === 0 ? undefined : severities.reduce(moreSevere);
+  if (issues.length === 0) {
+    return undefined;
+  }
+  const [first, ...rest] = issues.map((issue) => effectiveSeverity(issue));
+  return rest.reduce((worst, severity) => moreSevere(worst, severity), first);
 }
