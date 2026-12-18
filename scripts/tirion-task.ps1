@@ -20,10 +20,16 @@ param(
   # A review round: send the notes in this file to the same Tirion session instead of starting the spec again.
   [string]$ReviewNotes = '',
   # A folder holding node.exe 22.18 or later, put first on PATH.
-  [string]$NodeDir = $env:AFTERLIFE_NODE_DIR
+  [string]$NodeDir = $env:AFTERLIFE_NODE_DIR,
+  # A later run of the same spec (for example part-2): the receipt is <task>.<label>.json, so the first run's is kept.
+  [string]$Label = ''
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 splits a native argument at an embedded double quote, so Tirion would
+# read the rest of the prompt as commands. Refuse such a prompt instead of sending half of it.
+if ($Prompt.Contains('"')) { throw 'The prompt contains a double quote, which Windows PowerShell 5.1 would split. Use single quotes.' }
+if ($Label -and $Label -notmatch '^[a-z0-9-]+$') { throw "Label must be lower-case letters, digits and hyphens: $Label" }
 $root = Split-Path -Parent $PSScriptRoot
 $spec = Join-Path $root "docs/tasks/$Task.md"
 if (-not (Test-Path $spec)) { throw "No spec at $spec" }
@@ -52,7 +58,7 @@ if ($ReviewNotes) {
   $result = Join-Path $logDir ([System.IO.Path]::GetFileNameWithoutExtension($ReviewNotes) + '.json')
 } else {
   $instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. $noShell $Prompt"
-  $result = Join-Path $logDir "$Task.json"
+  $result = Join-Path $logDir $(if ($Label) { "$Task.$Label.json" } else { "$Task.json" })
 }
 
 Push-Location $root
