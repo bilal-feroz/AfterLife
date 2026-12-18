@@ -18,10 +18,13 @@ import {
   outcomeLogEntry,
   readFlag,
   runLegacyWorker,
+  runLegacyWorkerOnOrder,
   runWorkerFromEnv,
   serviceUrlsFromEnv,
+  skippedLogEntry,
   stopSignalFrom,
   WORKER_NAME,
+  WORKER_ORDER_ID_ENV,
   workerConfigFromEnv,
 } from "./worker.ts";
 
@@ -55,6 +58,16 @@ describe("outcomeLogEntry", () => {
       outcomeLogEntry({ orderId: "ord_1", status: "FAILED", error: "boom" }),
       finished("ord_1", "FAILED", "boom"),
     );
+  });
+
+  it("names an order the worker left alone, and its status", () => {
+    assert.deepEqual(skippedLogEntry("ord_1", "DONE"), {
+      service: WORKER_NAME,
+      event: "order_skipped",
+      order_id: "ord_1",
+      status: "DONE",
+    });
+    assert.equal(skippedLogEntry("ord_gone", undefined).status, null);
   });
 });
 
@@ -112,6 +125,13 @@ describe("worker settings", () => {
     });
     assert.throws(() => workerConfigFromEnv({ WORKER_POLL_MS: "-5" }), RangeError);
     assert.throws(() => workerConfigFromEnv({ WORKER_ONCE: "sometimes" }), RangeError);
+  });
+
+  it("reads WORKER_ORDER_ID trimmed, and leaves it out when unset or blank", () => {
+    assert.equal(WORKER_ORDER_ID_ENV, "WORKER_ORDER_ID");
+    assert.equal(workerConfigFromEnv({ WORKER_ORDER_ID: " ord_7 " }).orderId, "ord_7");
+    assert.equal(Object.hasOwn(workerConfigFromEnv({ WORKER_ORDER_ID: "  " }), "orderId"), false);
+    assert.equal(Object.hasOwn(workerConfigFromEnv({}), "orderId"), false);
   });
 
   it("aborts its stop signal on SIGINT or SIGTERM", () => {
@@ -225,11 +245,78 @@ describe("runLegacyWorker", () => {
     assert.ok(charges.every((charge) => charge.metadata.order_id === undefined));
   });
 
+  it("runs only the order WORKER_ORDER_ID names, when it is set", async () => {
+    const [first, second] = placeOrders(fixture.db, 2, 23);
+    assert.ok(first !== undefined && second !== undefined);
+    const env = {
+      SHOP_DB: fixture.dbPath,
+      PAYMENTS_URL: fixture.urls.payments,
+      INVENTORY_URL: fixture.urls.inventory,
+      SHIPPING_URL: fixture.urls.shipping,
+      MAIL_URL: fixture.urls.mail,
+      WORKER_ORDER_ID: second.id,
+    };
+
+    assert.deepEqual(await runWorkerFromEnv(env, log), { processed: 1, done: 1, failed: 0 });
+
+    assert.deepEqual(logs, [finished(second.id, "DONE")]);
+    assert.equal(getOrder(fixture.db, second.id)?.status, "DONE");
+    assert.equal(getOrder(fixture.db, first.id)?.status, "PENDING", "the older order is left alone");
+  });
+
   it("creates the shop database's folder when it runs from the environment", async () => {
     const dbPath = join(fixture.dir, "nested", "shop.db");
     const summary = await runWorkerFromEnv({ SHOP_DB: dbPath, WORKER_ONCE: "yes" }, log);
     assert.equal(summary.processed, 0);
     assert.ok(existsSync(dbPath));
+  });
+
+  it("runs the legacy job on the one PENDING order it was given, and leaves the rest alone", async () => {
+    const [first, second] = placeOrders(fixture.db, 2, 41);
+    assert.ok(first !== undefined && second !== undefined);
+
+    const summary = await runLegacyWorkerOnOrder(ctx, second.id, { log });
+
+    assert.deepEqual(summary, { processed: 1, done: 1, failed: 0 });
+    assert.deepEqual(logs, [finished(second.id, "DONE")]);
+    assert.equal(getOrder(fixture.db, second.id)?.status, "DONE");
+    assert.equal(getOrder(fixture.db, first.id)?.status, "PENDING");
+    assert.equal((await fixture.clients.payments.listCharges({ order_id: first.id })).length, 0);
+  });
+
+  it("tallies a failed order", async () => {
+    insertOrder(fixture.db, BIG_ORDER);
+    assert.deepEqual(await runLegacyWorkerOnOrder(ctx, BIG_ORDER.id, { log }), { processed: 1, done: 0, failed: 1 });
+    assert.deepEqual(logs, [finished("ord_big", "FAILED", "inventory service replied 409 out_of_stock")]);
+  });
+
+  it("leaves an order that is not PENDING, or does not exist, alone", async () => {
+    insertOrder(fixture.db, { ...BIG_ORDER, id: "ord_done", quantity: 1, status: "DONE" });
+    insertOrder(fixture.db, { ...BIG_ORDER, id: "ord_busy", quantity: 1, status: "PROCESSING" });
+
+    for (const id of ["ord_done", "ord_busy", "ord_gone"]) {
+      assert.deepEqual(await runLegacyWorkerOnOrder(ctx, id, { log }), { processed: 0, done: 0, failed: 0 }, id);
+    }
+
+    assert.deepEqual(logs, [
+      skippedLogEntry("ord_done", "DONE"),
+      skippedLogEntry("ord_busy", "PROCESSING"),
+      skippedLogEntry("ord_gone", undefined),
+    ]);
+    assert.deepEqual(listEvents(fixture.db, "ord_done"), []);
+    assert.equal(getOrder(fixture.db, "ord_busy")?.status, "PROCESSING");
+    assert.deepEqual(await fixture.clients.inventory.listReservations(), []);
+  });
+
+  it("does nothing with its one order once its signal has aborted, and logs to stdout by default", async () => {
+    const [order] = placeOrders(fixture.db, 1, 42);
+    assert.ok(order !== undefined);
+    const stopped = await runLegacyWorkerOnOrder(ctx, order.id, { signal: AbortSignal.abort(), log });
+    assert.deepEqual(stopped, { processed: 0, done: 0, failed: 0 });
+    assert.deepEqual(logs, []);
+    assert.equal(getOrder(fixture.db, order.id)?.status, "PENDING");
+
+    assert.equal((await runLegacyWorkerOnOrder(ctx, "ord_gone")).processed, 0);
   });
 
   it("runs as a script: node shop/worker.ts", async () => {
