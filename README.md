@@ -16,9 +16,44 @@ AFTERLIFE is a team of AI agents that takes the night shift for the most dreaded
 
 Built for the [WeMakeDevs Night Shift hackathon](https://www.wemakedevs.org/hackathons/nightshift) with **Tirion** (Sonar's coding agent), **SonarQube Cloud** and **Omega** (Future AGI's agent framework).
 
-## Status
+## What it shows so far
 
-Work in progress during the hackathon (Dec 17–23, 2026). This README grows with the project.
+**The crash matrix.** Each job is killed with a real `SIGKILL` at each of 7 crash points, restarted the way its team would restart it, and checked against [seven business invariants](docs/ARCHITECTURE.md#invariants) (`node chaos/matrix-cli.ts`, about 90 seconds):
+
+| Job | Red crash points | Duplicate charges | Duplicate shipments |
+| --- | --- | --- | --- |
+| `legacy`: the original job, restarted by its own retry script | 7 of 7 | $599.88 | 4 |
+| `naive-omega`: a straight port to an Omega workflow | 2 of 7 | $99.98 | 1 |
+| `afterlife-omega`: the saga AFTERLIFE ports to | **0 of 7** | **$0.00** | **0** |
+
+Moving to a durable framework is not enough by itself. The naive port re-runs the step that was in flight when it died, and charges or ships twice whenever the reply was lost. The AFTERLIFE port looks before every effect and sends idempotency keys derived from business ids, so repeating a step is safe. It runs each step at least once, made safe by idempotency keys. The latest grid is in [`morning/matrix-latest.html`](morning/matrix-latest.html).
+
+**The Coroner on real crashes.** The legacy worker was killed at every crash point, once with charges tagged with the order id and once without, plus one double charge from the legacy retry. All 15 stuck orders were classified as the rule table says:
+- 6 RESUME: charged once, so only the remaining steps run.
+- 2 SAFE_EXECUTE: never charged, so the job runs again with fresh keys.
+- 1 RECONCILE: charged twice, so refunding the extra is proposed for a person to approve.
+- 6 QUARANTINE: charged with no order id, so nobody can prove whose charge it is.
+
+`crew/coroner/real-kills.test.ts` keeps this true.
+
+**The Resurrector and a late worker.** A recovery takes a fencing token on the order, so a legacy worker that wakes up late can't change the order or put it back in the queue. The fence can't stop calls that worker makes to other services. The end-to-end test shows that honestly: with every service up, the late worker books a second shipment. The Coroner's next sweep, its aftercare, catches it and quarantines the order with the duplicate named. See [the fence's limits](docs/ARCHITECTURE.md#resurrector-never-two-workers-on-one-order).
+
+**The Gatekeeper on its own pull request.** Before it was merged, the Gatekeeper judged [its own pull request](https://github.com/bilal-feroz/AfterLife/pull/2) against live SonarQube Cloud:
+
+| Round | Verdict | What it found |
+| --- | --- | --- |
+| 1 | Red | A regular expression that could backtrack |
+| 2 | Red | 3 new reliability bugs, in the code Tirion wrote to fix round 1 |
+| 3 | Green | Merged at the exact commit SonarQube analysed |
+
+Each red round's fix prompt was written by the Gatekeeper's own code and sent unedited to the same Tirion session.
+
+**Status.** Built so far:
+- the shop, its four services and the legacy job;
+- the crash harness, the crash matrix, steady traffic and real outages;
+- the Coroner, the Resurrector, the Surgeon, the Gatekeeper and the Night Clerk.
+
+In progress: the night workflow that runs the six agents in order and survives being killed between any two steps, `night-shift.ts`, and the pull-the-plug drill.
 
 ## The crew
 
@@ -85,8 +120,12 @@ An optional Omega agent pass (`crew/clerk/voice.ts`) rewrites the Markdown and t
 
 ## AI tools used
 
-- **Tirion** (Sonar): the main tool this project is built with.
-- **Claude Code** (Anthropic): planning, research and review.
+- **Tirion** (Sonar) wrote the project's code: every module, its tests and every fix, from the specs in `docs/tasks`, in recorded sessions (see [`docs/build-log`](docs/build-log)). The crew also runs Tirion at night as its Surgeon.
+- **SonarQube Cloud** analyses every push and pull request, and its quality gate decides what merges.
+- **Omega** (Future AGI) runs the crew: workflows with checkpoints, durable-task sagas, work queues, scheduling and the CLI-subagent supervisor that runs Tirion.
+- **Claude Code** (Anthropic) was used alongside them, as planner and reviewer. It researched the hackathon and the sponsor tools, and wrote the specs in `docs/tasks`, `docs/ARCHITECTURE.md`, `docs/omega-notes.md`, this README, the CI workflow and `scripts/tirion-task.ps1`. It also read every diff Tirion produced, ran the type check, the tests and live probes, and wrote the review notes in `docs/build-log/*.review-*.md` that went back to Tirion's session.
+
+A note on how the build ran: on the Windows machine this was built on, every shell command Tirion started hung, because its sandbox spawner left the child process suspended. So every build session ran with `--deny-tool shell`. Tirion wrote the code and tests, and the reviewer ran them and sent failures back to the same session.
 
 ## License
 
