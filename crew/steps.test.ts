@@ -10,7 +10,7 @@ import { getOrder, insertOrder, setStatus } from "../shop/db.ts";
 import { resetClock, setClock } from "../shop/clock.ts";
 import { startShopFixture, type ShopFixture } from "../shop/testing.ts";
 import { DEFAULT_SHOP_DB } from "../shop/worker.ts";
-import { checkMatrix, checkResurrection } from "./clerk/facts.ts";
+import { checkMatrix, checkResurrection, factDirs, gatherFacts, parseCycleLog } from "./clerk/facts.ts";
 import { FIXTURE_NIGHT, writeFixtureNight } from "./clerk/testing.ts";
 import { coronerModel } from "./coroner/explain.ts";
 import { DEFAULT_STUCK_AFTER_MS } from "./coroner/sweep.ts";
@@ -267,6 +267,54 @@ describe("sweep and resurrect against a shop", () => {
     assert.equal(cycle.sweep.summary, "swept the shop: no order is stuck");
     assert.equal(cycle.resurrect.resurrected, 0);
     assert.equal(cycle.resurrect.queued, 0);
+    assert.equal(cycle.resurrect.cycles, join(root, "morning", `resurrect-cycles-${NIGHT}.jsonl`));
+  });
+
+  it("records each cycle as a line of the night's cycles, leaves the night's own summary alone, and keeps its quarantines for the report", async () => {
+    const order = { sku: "SKU-LAMP", quantity: 1, amountCents: 4999, address: "1 Main Street" };
+    // Placed long ago: the payment service stamps its charge with the real clock, which must not be older than the order.
+    nowMs = Date.UTC(2020, 0, 1);
+    insertOrder(fixture.db, { id: "ord_doubt", customer: "cus_grace", ...order });
+    setStatus(fixture.db, "ord_doubt", "PROCESSING");
+    nowMs = START - 10 * MINUTE;
+    insertOrder(fixture.db, { id: "ord_safe", customer: "cus_alan", ...order });
+    setStatus(fixture.db, "ord_safe", "PROCESSING");
+    nowMs = START;
+    await fixture.clients.inventory.reserve({ order_id: "ord_safe", sku: "SKU-LAMP", quantity: 1 });
+    // A charge with the right customer and amount but no order id: nobody can prove whose it is.
+    await fixture.clients.payments.createCharge({ amount_cents: 4999, customer: "cus_grace" });
+
+    const first = await sweepCycle(config, NIGHT, () => "2026-12-18T23:30:00.000Z");
+    assert.equal(first.resurrect.resurrected, 1);
+    assert.equal(first.resurrect.purgatory, 1);
+    const second = await sweepCycle(config, NIGHT, () => "2026-12-19T00:30:00.000Z");
+    assert.equal(second.resurrect.resurrected, 0);
+    assert.equal(existsSync(join(root, "morning", `resurrect-${NIGHT}.json`)), false, "the night's own summary is its resurrect step's");
+
+    const path = String(first.resurrect.cycles);
+    const cycles = parseCycleLog(path, readFileSync(path, "utf8"));
+    assert.equal(cycles.unreadableLines, 0);
+    assert.deepEqual(
+      cycles.records.map((record) => [record.at, record.resurrected, record.byClass, record.purgatory.map((entry) => [entry.orderId, entry.class])]),
+      [
+        ["2026-12-18T23:30:00.000Z", 1, { SAFE_EXECUTE: 1 }, [["ord_doubt", "QUARANTINE"]]],
+        ["2026-12-19T00:30:00.000Z", 0, {}, [["ord_doubt", "QUARANTINE"]]],
+      ],
+    );
+
+    // A person takes the order in hand before the night's own sweep, so its manifest no longer lists it.
+    setStatus(fixture.db, "ord_doubt", "QUARANTINED");
+    const swept = await sweepStep(config, NIGHT);
+    await resurrectStep(config, NIGHT, String(swept.manifest));
+    const facts = await gatherFacts(NIGHT, factDirs(root), 2 * 60 * MINUTE);
+    assert.deepEqual(
+      facts.purgatory?.map((entry) => [entry.orderId, entry.class]),
+      [["ord_doubt", "QUARANTINE"]],
+      "an order a cycle quarantined still reaches Purgatory",
+    );
+    assert.equal(facts.resurrection?.resurrected, 1);
+    assert.deepEqual(facts.resurrection?.parts?.cycleCount, 2);
+    assert.equal(facts.resurrection?.parts?.ownSweep?.resurrected, 0);
   });
 
   it("refuses a manifest written for another night", async () => {

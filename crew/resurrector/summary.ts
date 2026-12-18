@@ -2,10 +2,15 @@
 // `morning/resurrect-<night>.json` in the ResurrectionFacts shape of
 // crew/clerk/facts.ts. resurrectionFactsOf maps a drain's DrainSummary to it;
 // it is pure, and writeResurrectionFacts writes it (temp file, then rename).
+//
+// The scheduler's sweep-and-resurrect cycles during the shift each add one
+// line to `morning/resurrect-cycles-<night>.jsonl` instead (appendCycleRecord),
+// so the night's own summary stays the night's resurrect step's, and the Night
+// Clerk adds the two up.
 
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ResurrectionFacts } from "../clerk/facts.ts";
+import { cyclesFileName, type CycleRecord, type ResurrectionFacts } from "../clerk/facts.ts";
 import { requireNight } from "../coroner/manifest.ts";
 import type { DrainSummary } from "./drain.ts";
 
@@ -39,6 +44,23 @@ export function resurrectionFactsOf(summary: DrainSummary): ResurrectionFacts {
     deadLettered: summary.deadLettered,
     moneyProtectedCents: summary.duplicateChargesAvoidedCents,
   };
+}
+
+/** The file of `night`'s sweep-and-resurrect cycles inside `dir`. */
+export function cycleRecordsPath(dir: string, night: string): string {
+  return join(dir, cyclesFileName(requireNight(night)));
+}
+
+/**
+ * Append one cycle's record to `resurrect-cycles-<night>.jsonl` in `dir`,
+ * creating the folder, and return the file's path. Appends only: a cycle run
+ * again after a kill adds a line, and finds nothing left to resurrect.
+ */
+export async function appendCycleRecord(dir: string, night: string, record: CycleRecord): Promise<string> {
+  const path = cycleRecordsPath(dir, night);
+  await mkdir(dir, { recursive: true });
+  await appendFile(path, `${JSON.stringify(record)}\n`);
+  return path;
 }
 
 /** Write `resurrect-<night>.json` into `dir`, creating it, and return its path. */

@@ -6,6 +6,9 @@
 // - sweep only reads, then writes the manifest (temp file, then rename);
 // - resurrect queues by `<orderId>:<night>`, so a repeated queueing is refused,
 //   and a drained job is not handed out again;
+// - the scheduler's sweep cycle appends one line per run to
+//   `morning/resurrect-cycles-<night>.jsonl`; a cycle run again after a kill
+//   adds a line that finds nothing left to resurrect;
 // - probe reuses tonight's matrix when it is already written, and otherwise
 //   runs every cell again on fresh services and fresh cell folders;
 // - operate and gate keep their own state and look before every effect;
@@ -24,7 +27,8 @@ import { ensureParentDir, type Env } from "../services/kit/service.ts";
 import { startAllServices, type ServiceUrls } from "../services/start-all.ts";
 import { createServiceClients } from "../shop/clients.ts";
 import { openShopDb } from "../shop/db.ts";
-import { checkManifest, checkMatrix, factDirs, gatherFacts, type ResurrectionFacts } from "./clerk/facts.ts";
+import { now as shopNow } from "../shop/clock.ts";
+import { checkManifest, checkMatrix, factDirs, gatherFacts, purgatoryOf, type CycleRecord, type ResurrectionFacts } from "./clerk/facts.ts";
 import { writeMorningReport } from "./clerk/report.ts";
 import { requireNight, writeManifest, type Manifest } from "./coroner/manifest.ts";
 import { CORONER_CLASSES, dollars } from "./coroner/rules.ts";
@@ -35,7 +39,8 @@ import { gateRecordsDir, handsFor, handsRepo, modeOf, type Hands, type NightMode
 import { nightStateDir, type NightPorts, type StepOutput } from "./night.ts";
 import { drain, drainConfigFromEnv } from "./resurrector/drain.ts";
 import { openResurrectorQueue, queueManifest } from "./resurrector/queue.ts";
-import { resurrectionFactsOf, writeResurrectionFacts } from "./resurrector/summary.ts";
+import { nightAtMsFromEnv } from "./night-window.ts";
+import { appendCycleRecord, resurrectionFactsOf, writeResurrectionFacts } from "./resurrector/summary.ts";
 import { operate, type Operation } from "./surgeon/operate.ts";
 
 /** Where the crew leaves its files for the morning. */
@@ -183,11 +188,11 @@ export function resurrectSummary(facts: ResurrectionFacts): string {
   return `${brought}; ${rest}; ${dollars(facts.moneyProtectedCents)} of duplicate charges avoided`;
 }
 
-/**
- * Queue every entry of the manifest at `manifestPath` and drain the queue,
- * then write `morning/resurrect-<night>.json` for the Night Clerk.
- */
-export async function resurrectStep(config: NightConfig, night: string, manifestPath: string): Promise<StepOutput> {
+/** What one resurrection did: the manifest it worked from, the Night Clerk's summary of the drain, and what it queued. */
+type Resurrection = { manifest: Manifest; facts: ResurrectionFacts; queued: number; alreadyQueued: number };
+
+/** Queue every entry of the manifest at `manifestPath` and drain the queue. */
+async function resurrectFrom(config: NightConfig, night: string, manifestPath: string): Promise<Resurrection> {
   const manifest = await readManifestFile(manifestPath, night);
   ensureParentDir(config.shopDb);
   const db = openShopDb(config.shopDb);
@@ -202,19 +207,32 @@ export async function resurrectStep(config: NightConfig, night: string, manifest
       retryInMs: config.retryInMs,
       log: config.log,
     });
-    const facts = resurrectionFactsOf(summary);
-    const path = await writeResurrectionFacts(config.morningDir, night, facts);
     return {
-      summary: resurrectSummary(facts),
-      facts: path,
+      manifest,
+      facts: resurrectionFactsOf(summary),
       queued: queued.queued.length,
       alreadyQueued: queued.alreadyQueued.length,
-      ...facts,
     };
   } finally {
     queue.close?.();
     db.close();
   }
+}
+
+/**
+ * Queue every entry of the manifest at `manifestPath` and drain the queue,
+ * then write `morning/resurrect-<night>.json` for the Night Clerk.
+ */
+export async function resurrectStep(config: NightConfig, night: string, manifestPath: string): Promise<StepOutput> {
+  const done = await resurrectFrom(config, night, manifestPath);
+  const path = await writeResurrectionFacts(config.morningDir, night, done.facts);
+  return {
+    summary: resurrectSummary(done.facts),
+    facts: path,
+    queued: done.queued,
+    alreadyQueued: done.alreadyQueued,
+    ...done.facts,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -435,7 +453,8 @@ export async function gateStep(
 export async function reportStep(config: NightConfig, night: string): Promise<StepOutput> {
   const gateDir = gateRecordsDir(handsRepo(config.mode, config.root, night));
   mkdirSync(gateDir, { recursive: true });
-  const facts = await gatherFacts(night, { ...factDirs(config.root), morning: config.morningDir, gate: gateDir });
+  const dirs = { ...factDirs(config.root), morning: config.morningDir, gate: gateDir };
+  const facts = await gatherFacts(night, dirs, nightAtMsFromEnv(config.env));
   const report = await writeMorningReport(night, facts, {
     dir: config.morningDir,
     env: config.env,
@@ -472,12 +491,35 @@ export function nightPorts(
   };
 }
 
-/** The scheduler's sweep-and-resurrect cycle: a sweep, then a drain of what it found. */
-export async function sweepCycle(config: NightConfig, night: string): Promise<{ sweep: StepOutput; resurrect: StepOutput }> {
+/**
+ * The scheduler's sweep-and-resurrect cycle: a sweep, then a drain of what it
+ * found, recorded as one line of `morning/resurrect-cycles-<night>.jsonl`
+ * with the orders its sweep left for a person, so the Morning Report counts
+ * every cycle of the shift and loses none of its quarantines. The night's own
+ * `resurrect-<night>.json` is left to the night's resurrect step.
+ */
+export async function sweepCycle(
+  config: NightConfig,
+  night: string,
+  now: () => string = shopNow,
+): Promise<{ sweep: StepOutput; resurrect: StepOutput }> {
   const swept = await sweepStep(config, night);
   const manifest = swept.manifest;
   if (typeof manifest !== "string") {
     throw new TypeError("the sweep wrote no manifest");
   }
-  return { sweep: swept, resurrect: await resurrectStep(config, night, manifest) };
+  const done = await resurrectFrom(config, night, manifest);
+  const record: CycleRecord = { at: now(), ...done.facts, purgatory: purgatoryOf(done.manifest) };
+  const path = await appendCycleRecord(config.morningDir, night, record);
+  return {
+    sweep: swept,
+    resurrect: {
+      summary: resurrectSummary(done.facts),
+      cycles: path,
+      queued: done.queued,
+      alreadyQueued: done.alreadyQueued,
+      ...done.facts,
+      purgatory: record.purgatory.length,
+    },
+  };
 }
