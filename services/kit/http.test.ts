@@ -5,12 +5,15 @@ import {
   createRouter,
   errorMessage,
   headerValue,
+  HOST,
   invalid,
   isPositiveInteger,
   logLine,
+  loopbackUrl,
   matchPath,
   ok,
   parseObject,
+  parseRequestTarget,
   parseStringField,
   parseStringFields,
   readJsonBody,
@@ -55,10 +58,10 @@ describe("request parsing", () => {
   });
 
   it("reads an optional query parameter and refuses an empty one", () => {
-    assert.deepEqual(readQuery(new URL("http://x/?order_id=o1"), "order_id"), ok("o1"));
-    assert.deepEqual(readQuery(new URL("http://x/"), "order_id"), ok(undefined));
+    assert.deepEqual(readQuery(parseRequestTarget("/r?order_id=o1"), "order_id"), ok("o1"));
+    assert.deepEqual(readQuery(parseRequestTarget("/r"), "order_id"), ok(undefined));
     assert.deepEqual(
-      readQuery(new URL("http://x/?order_id="), "order_id"),
+      readQuery(parseRequestTarget("/r?order_id="), "order_id"),
       invalid("order_id must not be empty when given"),
     );
   });
@@ -90,6 +93,59 @@ describe("request parsing", () => {
   it("describes any thrown value", () => {
     assert.equal(errorMessage(new Error("boom")), "boom");
     assert.equal(errorMessage("plain"), "plain");
+  });
+});
+
+describe("parseRequestTarget", () => {
+  it("splits the path from a query string and decodes the query", () => {
+    const target = parseRequestTarget("/reservations?order_id=ord_1&sku=SKU%20LAMP&note=a+b");
+    assert.equal(target.pathname, "/reservations");
+    assert.equal(target.searchParams.get("order_id"), "ord_1");
+    assert.equal(target.searchParams.get("sku"), "SKU LAMP");
+    assert.equal(target.searchParams.get("note"), "a b");
+    assert.equal(target.searchParams.get("missing"), null);
+  });
+
+  it("keeps repeated values and decodes encoded characters, & and = included", () => {
+    const target = parseRequestTarget("/messages?tag=%E2%9C%93&tag=a%26b%3Dc");
+    assert.equal(target.pathname, "/messages");
+    assert.deepEqual(target.searchParams.getAll("tag"), ["\u2713", "a&b=c"]);
+  });
+
+  it("keeps a path with no query as sent, percent-encoding included", () => {
+    const target = parseRequestTarget("/stock/SKU%2FLAMP");
+    assert.equal(target.pathname, "/stock/SKU%2FLAMP");
+    assert.equal(target.searchParams.toString(), "");
+    assert.deepEqual(matchPath("/stock/:sku", target.pathname), { sku: "SKU/LAMP" });
+  });
+
+  it("reads an empty query, a missing path and a fragment", () => {
+    const emptyQuery = parseRequestTarget("/shipments?");
+    assert.equal(emptyQuery.pathname, "/shipments");
+    assert.equal(emptyQuery.searchParams.toString(), "");
+    assert.equal(parseRequestTarget(undefined).pathname, "/");
+    assert.equal(parseRequestTarget("").pathname, "/");
+    const bare = parseRequestTarget("?order_id=o1");
+    assert.equal(bare.pathname, "/");
+    assert.equal(bare.searchParams.get("order_id"), "o1");
+    const withFragment = parseRequestTarget("/health?a=1#part?b=2");
+    assert.equal(withFragment.pathname, "/health");
+    assert.equal(withFragment.searchParams.get("a"), "1");
+    assert.equal(withFragment.searchParams.has("b"), false);
+    assert.equal(parseRequestTarget("/health#top").pathname, "/health");
+  });
+
+  it("never resolves a target against a host", () => {
+    const target = parseRequestTarget("//elsewhere.example/charges?order_id=o1");
+    assert.equal(target.pathname, "//elsewhere.example/charges");
+    assert.equal(target.searchParams.get("order_id"), "o1");
+  });
+});
+
+describe("loopbackUrl", () => {
+  it("names a port on the loopback interface the services listen on", () => {
+    assert.equal(loopbackUrl(4100), "http://127.0.0.1:4100");
+    assert.equal(new URL(loopbackUrl(1)).hostname, HOST);
   });
 });
 
@@ -156,7 +212,8 @@ describe("startService", () => {
     {
       method: "GET",
       path: "/echo/:word",
-      handler: ({ params, url }) => reply(200, { word: params.word, q: url.searchParams.get("q") }),
+      handler: ({ params, target }) =>
+        reply(200, { word: params.word, q: target.searchParams.get("q") }),
       mutating: true,
     },
     {
@@ -203,6 +260,14 @@ describe("startService", () => {
     const response = await http.get("/health");
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true, service: "toy" });
+    assert.match(service.url, /^http:\/\/127\.0\.0\.1:[1-9]\d*$/);
+  });
+
+  it("parses an encoded path and query from the request line", async () => {
+    const encoded = await http.get("/echo/hi%20there?q=a%26b%3Dc");
+    assert.deepEqual(await encoded.json(), { word: "hi there", q: "a&b=c" });
+    const plain = await http.get("/echo/plain");
+    assert.deepEqual(await plain.json(), { word: "plain", q: null });
   });
 
   it("routes by method and path, with params and the query", async () => {

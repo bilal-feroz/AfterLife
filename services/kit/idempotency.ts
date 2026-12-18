@@ -163,7 +163,7 @@ export function idempotentEndpoint<C extends IdempotencyContext, T>(
   execute: (ctx: C, input: T, at: Date) => Reply,
   options: EndpointOptions = {},
 ): Handler<C> {
-  return async ({ ctx, req, url, params }) => {
+  return async ({ ctx, req, target, params }) => {
     const body = await readJsonBody(req, options.emptyBody);
     if (!body.ok) {
       return body.reply;
@@ -176,7 +176,7 @@ export function idempotentEndpoint<C extends IdempotencyContext, T>(
     if (!input.ok) {
       return input.reply;
     }
-    const hash = requestHash(`${req.method} ${url.pathname}`, body.value);
+    const hash = requestHash(`${req.method} ${target.pathname}`, body.value);
     return runIdempotent(ctx, key.value, hash, (at) => execute(ctx, input.value, at));
   };
 }

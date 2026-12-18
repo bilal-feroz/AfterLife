@@ -21,6 +21,7 @@ import {
   type Logger,
   type OutageExtension,
   type Reply,
+  type RequestTarget,
   type Result,
   type Route,
   type RouteInput,
@@ -126,9 +127,9 @@ function parseChargeRequest(body: unknown): Result<ChargeRequest> {
   return ok({ amountCents, customer, orderId: orderId.value });
 }
 
-function parseChargeFilter(url: URL): Result<ChargeFilter> {
-  const orderId = url.searchParams.get("order_id");
-  const customer = url.searchParams.get("customer");
+function parseChargeFilter(target: RequestTarget): Result<ChargeFilter> {
+  const orderId = target.searchParams.get("order_id");
+  const customer = target.searchParams.get("customer");
   if (orderId === "" || customer === "") {
     return invalid("order_id and customer must not be empty when given");
   }
@@ -160,14 +161,14 @@ function refundCharge(ctx: Context, chargeId: string): Reply {
 }
 
 /** The list API: consistent, shows every charge at once. */
-function handleListCharges({ ctx, url }: HandlerInput): Reply {
-  const filter = parseChargeFilter(url);
+function handleListCharges({ ctx, target }: HandlerInput): Reply {
+  const filter = parseChargeFilter(target);
   return filter.ok ? reply(200, { data: listCharges(ctx.db, filter.value) }) : filter.reply;
 }
 
 /** The search API: eventually consistent, hides charges younger than the lag. */
-function handleSearchCharges({ ctx, url }: HandlerInput): Reply {
-  const filter = parseChargeFilter(url);
+function handleSearchCharges({ ctx, target }: HandlerInput): Reply {
+  const filter = parseChargeFilter(target);
   if (!filter.ok) {
     return filter.reply;
   }

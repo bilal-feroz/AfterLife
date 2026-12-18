@@ -7,7 +7,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
+/** Services listen on the loopback interface only, so nothing they serve leaves this machine. */
 export const HOST = "127.0.0.1";
+
+/**
+ * The origin of a service on this machine. Plain HTTP is enough: the traffic
+ * never leaves the loopback interface that `HOST` names.
+ */
+const LOOPBACK_ORIGIN = "http://127.0.0.1";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -22,7 +29,10 @@ export type Result<T> = { ok: true; value: T } | { ok: false; reply: Reply };
 /** Values captured by `:name` segments of a route's path. */
 export type Params = Readonly<Record<string, string>>;
 
-export type RouteInput<C> = { ctx: C; req: IncomingMessage; url: URL; params: Params };
+/** A request's path and query, split from its request line. */
+export type RequestTarget = { readonly pathname: string; readonly searchParams: URLSearchParams };
+
+export type RouteInput<C> = { ctx: C; req: IncomingMessage; target: RequestTarget; params: Params };
 
 export type Handler<C> = (input: RouteInput<C>) => Reply | Promise<Reply>;
 
@@ -153,9 +163,25 @@ export function parseStringField(body: unknown, field: string): Result<string> {
   return fields.ok ? ok(fields.value[field] as string) : fields;
 }
 
+/**
+ * Split a request target such as `/reservations?order_id=ord_1` into its path
+ * and its decoded query. Nothing is resolved against a host: the target only
+ * names a path on this service. The path keeps its percent-encoding (the
+ * router decodes captures), a fragment is dropped, and an empty path is `/`.
+ */
+export function parseRequestTarget(target: string | undefined): RequestTarget {
+  const raw = target ?? "";
+  const fragmentStart = raw.indexOf("#");
+  const withoutFragment = fragmentStart === -1 ? raw : raw.slice(0, fragmentStart);
+  const queryStart = withoutFragment.indexOf("?");
+  const path = queryStart === -1 ? withoutFragment : withoutFragment.slice(0, queryStart);
+  const query = queryStart === -1 ? "" : withoutFragment.slice(queryStart + 1);
+  return { pathname: path === "" ? "/" : path, searchParams: new URLSearchParams(query) };
+}
+
 /** An optional query parameter, refused when given but empty. */
-export function readQuery(url: URL, name: string): Result<string | undefined> {
-  const value = url.searchParams.get(name);
+export function readQuery(target: RequestTarget, name: string): Result<string | undefined> {
+  const value = target.searchParams.get(name);
   if (value === "") {
     return invalid(`${name} must not be empty when given`);
   }
@@ -379,18 +405,18 @@ async function handleRequest<C>(
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> {
-  const url = new URL(req.url ?? "/", "http://service.invalid");
-  if (service.state.down && !url.pathname.startsWith("/admin/")) {
+  const target = parseRequestTarget(req.url);
+  if (service.state.down && !target.pathname.startsWith("/admin/")) {
     send(res, errorReply(503, "service_unavailable"));
     return;
   }
-  const match = service.router(req.method, url.pathname);
+  const match = service.router(req.method, target.pathname);
   if (match === undefined) {
     send(res, errorReply(404, "not_found"));
     return;
   }
   const { route, params } = match;
-  const result = await route.handler({ ctx: service.definition.ctx, req, url, params });
+  const result = await route.handler({ ctx: service.definition.ctx, req, target, params });
   const holdToken = route.mutating === true ? headerValue(req, "x-hold-reply") : undefined;
   if (isNonEmptyString(holdToken) && !(await waitForRelease(service.state.held, holdToken, res))) {
     return;
@@ -438,6 +464,11 @@ async function closeServer(server: Server, onClose: () => void): Promise<void> {
   onClose();
 }
 
+/** The address of a service listening on `port` on this machine's loopback interface. */
+export function loopbackUrl(port: number): string {
+  return `${LOOPBACK_ORIGIN}:${port}`;
+}
+
 /**
  * Start a service on 127.0.0.1 with the kit's routes (`GET /health`,
  * `POST /admin/outage`, `POST /admin/release`, `GET /admin/held`) ahead of its
@@ -456,7 +487,7 @@ export async function startService<C>(definition: ServiceDefinition<C>): Promise
   const { port } = server.address() as AddressInfo;
   let closing: Promise<void> | undefined;
   return {
-    url: `http://${HOST}:${port}`,
+    url: loopbackUrl(port),
     close: () => (closing ??= closeServer(server, definition.onClose)),
   };
 }

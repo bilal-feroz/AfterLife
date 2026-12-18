@@ -166,8 +166,8 @@ export function closeOnSignals(
 export function listByOrder<C extends { db: DatabaseSync }>(
   list: (db: DatabaseSync, orderId: string | undefined) => unknown[],
 ): Handler<C> {
-  return ({ ctx, url }) => {
-    const orderId = readQuery(url, "order_id");
+  return ({ ctx, target }) => {
+    const orderId = readQuery(target, "order_id");
     return orderId.ok ? reply(200, { data: list(ctx.db, orderId.value) }) : orderId.reply;
   };
 }
