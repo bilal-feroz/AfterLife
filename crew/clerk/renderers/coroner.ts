@@ -6,8 +6,9 @@
 import type {
   AutopsyFacts,
   Bill,
-  CellRef,
+  JobAutopsy,
   NightFacts,
+  NightMode,
   Problem,
   PurgatoryOrder,
   ResurrectionFacts,
@@ -36,6 +37,13 @@ export const CORONER_SECTIONS: readonly string[] = Object.values(TITLES);
 const INTRO =
   "Filed by the Night Clerk from the crew's own files. Nothing here is invented, and what is missing says so.";
 
+/** The line a keyless night's report opens with: nothing in it happened on the real GitHub, SonarQube Cloud or Tirion. */
+export const KEYLESS_NOTICE =
+  "A keyless night: Tirion, SonarQube Cloud and GitHub were local stand-ins (crew/keyless.ts); no real pull request was opened.";
+
+/** The keyless line of the short version. */
+export const KEYLESS_SHORT = "Keyless night: Tirion, SonarQube and GitHub were stand-ins.";
+
 const STATUS_TEXT: Readonly<Record<SurgeryStatus, string>> = {
   merged: "merged",
   "ready-for-human": "waiting for a human to merge it",
@@ -58,6 +66,7 @@ h2 { font-size: 1rem; text-transform: uppercase; letter-spacing: 0.08em; margin:
 p, ul { margin: 0.3rem 0; }
 ul { padding-left: 1.2rem; }
 .intro { font-style: italic; color: #5a554c; }
+.notice { border-left: 4px solid #8a5a00; padding-left: 0.6rem; }
 `;
 
 function withoutFullStop(text: string): string {
@@ -137,30 +146,46 @@ function rulesText(rules: readonly string[]): string {
   return rules.length === 0 ? "No SonarQube rule fixed." : `SonarQube rules fixed: ${rules.join(", ")}.`;
 }
 
-function surgeryLine(operation: SurgeryFacts): Line {
+/** `Pull request #12`, or `Stand-in pull request #12` on a keyless night, whose pull requests were on the local fake GitHub. */
+function pullRequestName(pr: number, mode: NightMode | null): string {
+  return mode === "keyless" ? `Stand-in pull request #${pr}` : `Pull request #${pr}`;
+}
+
+function surgeryLine(operation: SurgeryFacts, mode: NightMode | null): Line {
   const rounds = plural(operation.rounds, "quality gate round", "quality gate rounds");
   const gate = operation.qualityGate === null ? "" : ` (last gate ${operation.qualityGate})`;
   const status = statusText(operation);
   const text = `: ${operation.job} on ${operation.branch}, ${rounds}${gate}, ${status}. ${rulesText(operation.rulesFixed)}`;
-  return li(text, `Pull request #${operation.pr}`);
+  return li(text, pullRequestName(operation.pr, mode));
 }
 
-function surgeryLines(operations: readonly SurgeryFacts[] | null): Line[] {
+function surgeryLines(operations: readonly SurgeryFacts[] | null, mode: NightMode | null = null): Line[] {
   if (operations === null) {
     return [p("The Gatekeeper's records could not be read, so the surgery log is blank. See what went wrong.")];
   }
   if (operations.length === 0) {
     return [p("No pull requests tonight. The scalpels stayed in the drawer.")];
   }
-  return operations.map(surgeryLine);
+  return operations.map((operation) => surgeryLine(operation, mode));
 }
 
-function redByJob(cells: readonly CellRef[]): Line[] {
-  const jobs = [...new Set(cells.map((cell) => cell.job))];
-  return jobs.map((job) => {
-    const points = cells.filter((cell) => cell.job === job).map((cell) => cell.point);
-    return li(`: ${points.join(", ")}`, job);
-  });
+/**
+ * One job of the matrix, before and after. The Gatekeeper re-runs only an
+ * operated job's cells, on its branch, so only that job has an after picture:
+ * `naive-omega: red at 2 before (...); 0 on its branch after the fix.`, or
+ * `legacy: red at 7 (...); not operated, because ...`.
+ */
+export function jobAutopsyLine(job: JobAutopsy): Line {
+  if (job.redBefore === 0 && !job.operated) {
+    return li(`: green at ${plural(job.cells, "crash point", "crash points")}.`, job.job);
+  }
+  const points = job.redPoints.length === 0 ? "" : ` (${job.redPoints.join(", ")})`;
+  if (job.operated) {
+    const after = job.redAfter === null ? "not re-run on its branch yet" : `${job.redAfter} on its branch after the fix`;
+    return li(`: red at ${job.redBefore} before${points}; ${after}.`, job.job);
+  }
+  const because = job.reason === null ? "" : `, because ${withoutFullStop(job.reason)}`;
+  return li(`: red at ${job.redBefore}${points}; not operated${because}.`, job.job);
 }
 
 function autopsyLines(autopsy: AutopsyFacts | null): Line[] {
@@ -169,15 +194,14 @@ function autopsyLines(autopsy: AutopsyFacts | null): Line[] {
   }
   const source = autopsy.latest ? ` (from ${autopsy.file}: tonight's matrix is missing)` : "";
   const cells = plural(autopsy.cells, "cell", "cells");
-  const after =
-    autopsy.redAfter === null
-      ? [p("The Gatekeeper did not re-run the matrix, so there is no after picture.")]
-      : [p(`Red after the Gatekeeper's re-run: ${autopsy.redAfter.length}.`), ...redByJob(autopsy.redAfter)];
+  const noAfter = autopsy.jobs.every((job) => job.redAfter === null)
+    ? [p("The Gatekeeper did not re-run the matrix, so there is no after picture.")]
+    : [];
   const charges = dollars(autopsy.duplicateChargeCents);
   return [
     p(`${cells} in the crash matrix${source}; red before: ${autopsy.redBefore.length}.`),
-    ...redByJob(autopsy.redBefore),
-    ...after,
+    ...autopsy.jobs.map(jobAutopsyLine),
+    ...noAfter,
     p(`Duplicate charges across the matrix: ${charges}; duplicate shipments: ${autopsy.duplicateShipments}.`),
   ];
 }
@@ -204,12 +228,13 @@ function billLines(bill: Bill): Line[] {
 export function coronerDocument(facts: NightFacts, timeZone: string = DEFAULT_TIME_ZONE): ReportDocument {
   return {
     title: `Coroner's report: the night of ${facts.night}`,
+    ...(facts.mode === "keyless" ? { notice: KEYLESS_NOTICE } : {}),
     intro: INTRO,
     sections: [
       { title: TITLES.time, lines: timeOfDeathLines(facts.timeOfDeath, timeZone) },
       { title: TITLES.resurrected, lines: resurrectedLines(facts.resurrection) },
       { title: TITLES.purgatory, lines: purgatoryLines(facts.purgatory, facts.resurrection) },
-      { title: TITLES.surgery, lines: surgeryLines(facts.surgery) },
+      { title: TITLES.surgery, lines: surgeryLines(facts.surgery, facts.mode) },
       { title: TITLES.autopsy, lines: autopsyLines(facts.autopsy) },
       { title: TITLES.wrong, lines: wentWrongLines(facts.wentWrong, timeZone) },
       { title: TITLES.bill, lines: billLines(facts.bill) },
@@ -238,14 +263,15 @@ function shortPurgatory(orders: readonly PurgatoryOrder[] | null): string {
   return orders.length === 0 ? "Nobody needs you." : `${plural(orders.length, "order needs", "orders need")} you.`;
 }
 
-function shortSurgery(operations: readonly SurgeryFacts[] | null): string {
+function shortSurgery(operations: readonly SurgeryFacts[] | null, mode: NightMode | null): string {
   if (operations === null) {
     return "Surgery: no records.";
   }
   if (operations.length === 0) {
     return "No surgery.";
   }
-  const list = operations.map((operation) => `#${operation.pr} ${SHORT_STATUS[operation.status]}`).join(", ");
+  const standIn = mode === "keyless" ? "stand-in " : "";
+  const list = operations.map((operation) => `${standIn}#${operation.pr} ${SHORT_STATUS[operation.status]}`).join(", ");
   return `Surgery: ${list}.`;
 }
 
@@ -253,8 +279,13 @@ function shortAutopsy(autopsy: AutopsyFacts | null): string {
   if (autopsy === null) {
     return "Crash matrix: missing.";
   }
-  const after = autopsy.redAfter === null ? "not re-run" : `${autopsy.redAfter.length} after`;
-  return `Red cells: ${autopsy.redBefore.length} before, ${after}.`;
+  const before = autopsy.redBefore.length;
+  const rerun = autopsy.jobs.filter((job) => job.redAfter !== null);
+  if (rerun.length === 0) {
+    return `Red cells: ${before} before, not re-run.`;
+  }
+  const after = rerun.map((job) => `${job.job} ${job.redBefore} before, ${job.redAfter} after on its branch`).join("; ");
+  return `Red cells: ${before} before; ${after}.`;
 }
 
 function shortTrouble(problems: readonly Problem[]): string {
@@ -265,10 +296,11 @@ function shortTrouble(problems: readonly Problem[]): string {
 export function coronerShort(facts: NightFacts): string {
   return [
     `Coroner's report, night of ${facts.night}.`,
+    ...(facts.mode === "keyless" ? [KEYLESS_SHORT] : []),
     shortTime(facts.timeOfDeath),
     shortResurrected(facts.resurrection),
     shortPurgatory(facts.purgatory),
-    shortSurgery(facts.surgery),
+    shortSurgery(facts.surgery, facts.mode),
     shortAutopsy(facts.autopsy),
     shortTrouble(facts.wentWrong),
     `Bill: ${usd(facts.bill.totalUsd)}.`,

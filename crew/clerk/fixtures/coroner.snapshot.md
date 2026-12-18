@@ -30,11 +30,9 @@ Money protected: $99.98 in duplicate charges that never happened.
 
 5 cells in the crash matrix; red before: 4.
 
-- **legacy**: after-charge-before-ack, after-charge
-- **naive-omega**: after-shipment-before-ack
-- **afterlife-omega**: after-email
-
-Red after the Gatekeeper's re-run: 0.
+- **legacy**: red at 2 (after-charge-before-ack, after-charge); not operated.
+- **naive-omega**: red at 1 before (after-shipment-before-ack); 0 on its branch after the fix.
+- **afterlife-omega**: red at 1 (after-email); not operated.
 
 Duplicate charges across the matrix: $199.96; duplicate shipments: 1.
 
@@ -52,6 +50,6 @@ Duplicate charges across the matrix: $199.96; duplicate shipments: 1.
 ## The bill
 
 - **Tirion, pull request #12 round 1**: $0.42
-- **surgeon tirion-finished**: $0.25
+- **Tirion, the Surgeon**: $0.25
 
 Total: $0.67.

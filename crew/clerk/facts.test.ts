@@ -11,11 +11,14 @@ import {
   checkManifest,
   checkMatrix,
   checkResurrection,
+  costLabelOf,
   eventKey,
   gateProblems,
   gatherFacts,
   isGateRecordName,
   isTroubleEvent,
+  jobAutopsies,
+  nightModeOf,
   parseEventLine,
   parseEventLog,
   problemOfEvent,
@@ -23,6 +26,7 @@ import {
   rulesFixed,
   surgeryOf,
   timeOfDeathOf,
+  triageOf,
   type NightEvent,
   type NightFacts,
   type SourceFile,
@@ -410,8 +414,8 @@ describe("from the files to the facts", () => {
     const events = fixtureEvents();
     assert.deepEqual(billOf(null, events), {
       lines: [
-        { what: "gatekeeper tirion-finished", usd: 0.4213 },
-        { what: "surgeon tirion-finished", usd: 0.25 },
+        { what: "Tirion, the Gatekeeper", usd: 0.4213 },
+        { what: "Tirion, the Surgeon", usd: 0.25 },
       ],
       totalUsd: 0.6713,
     });
@@ -420,6 +424,100 @@ describe("from the files to the facts", () => {
       { at: "t", role: "crew", event: "model-call", detail: { costUsd: -1 } },
       { at: "t", role: "crew", event: "model-call", detail: { costUsd: "0.1" } },
     ];
-    assert.deepEqual(billOf([], odd), { lines: [{ what: "crew model-call", usd: 0.000049 }], totalUsd: 0.000049 });
+    assert.deepEqual(billOf([], odd), { lines: [{ what: "Crew: model call", usd: 0.000049 }], totalUsd: 0.000049 });
+  });
+
+  it("names every cost line for people: the line's own label, else who ran what, on which job", () => {
+    const line = (role: string, event: string, detail: Record<string, unknown> = {}): NightEvent => ({ at: "t", role, event, detail });
+    assert.equal(
+      costLabelOf(line("surgeon", "operate_finished", { costLabel: "Tirion, the Surgeon on naive-omega", job: "x" })),
+      "Tirion, the Surgeon on naive-omega",
+    );
+    assert.equal(costLabelOf(line("surgeon", "tirion-finished", { cost_label: " Tirion, round 2 " })), "Tirion, round 2");
+    assert.equal(costLabelOf(line("surgeon", "tirion-finished", { job: "naive-omega" })), "Tirion, the Surgeon on naive-omega");
+    assert.equal(costLabelOf(line("night-clerk", "voice")), "The Night Clerk: voice");
+    assert.equal(costLabelOf(line("Chaos Lab", "model-call")), "The Chaos Lab: model call");
+    assert.equal(costLabelOf(line("constructor", "model-call")), "Constructor: model call");
+    const events = [line("surgeon", "operate_finished", { costUsd: 1.234567, job: "naive-omega" })];
+    assert.deepEqual(billOf([], events).lines, [{ what: "The Surgeon: operate finished on naive-omega", usd: 1.234567 }]);
+  });
+
+  it("reads how the night ran from its log: keyless when any line says so", () => {
+    const line = (mode?: unknown): NightEvent => ({ at: "t", role: "night-shift", event: "night_started", detail: mode === undefined ? {} : { mode } });
+    assert.equal(nightModeOf([]), null);
+    assert.equal(nightModeOf([line(), line("sometimes")]), null);
+    assert.equal(nightModeOf([line("live")]), "live");
+    assert.equal(nightModeOf([line("live"), line("keyless"), line("live")]), "keyless");
+  });
+
+  it("reads the Surgeon's last triage, and keeps only entries it can read", () => {
+    const entry = (job: string, operated: boolean, reason: string) => ({ job, red: 1, operated, reason });
+    const events: NightEvent[] = [
+      { at: "t1", role: "surgeon", event: "operate_finished", detail: { triage: [entry("legacy", true, "old")] } },
+      { at: "t2", role: "gatekeeper", event: "gate_finished", detail: { triage: [entry("legacy", true, "not the Surgeon's")] } },
+      {
+        at: "t3",
+        role: "surgeon",
+        event: "operate_skipped",
+        detail: { triage: [entry("legacy", false, "it is replaced by the AFTERLIFE port, not patched"), { job: "odd", red: -1 }] },
+      },
+    ];
+    assert.deepEqual([...triageOf(events).entries()], [
+      ["legacy", entry("legacy", false, "it is replaced by the AFTERLIFE port, not patched")],
+    ]);
+    assert.equal(triageOf([]).size, 0);
+  });
+
+  it("gives each job of the matrix its own before and after, and says why a red job was not operated", () => {
+    const rows = fixtureMatrixRows();
+    const record = fixtureGateRecord();
+    const [first] = record.rounds;
+    assert.ok(first !== undefined);
+    const triage: NightEvent = {
+      at: "2026-12-18T04:00:00.000Z",
+      role: "surgeon",
+      event: "operate_finished",
+      detail: {
+        triage: [
+          { job: "legacy", red: 2, operated: false, reason: "it is replaced by the AFTERLIFE port, not patched" },
+          { job: "naive-omega", red: 1, operated: true, reason: "it is the operable job with the most red cells" },
+          { job: "afterlife-omega", red: 1, operated: false, reason: "it is the reference port" },
+        ],
+      },
+    };
+    const [legacy, naive, afterlife] = jobAutopsies(rows, [{ ...record, rounds: [first] }], [triage]);
+    assert.deepEqual(legacy, {
+      job: "legacy",
+      cells: 2,
+      redBefore: 2,
+      redPoints: ["after-charge-before-ack", "after-charge"],
+      operated: false,
+      redAfter: null,
+      reason: "it is replaced by the AFTERLIFE port, not patched",
+    });
+    assert.deepEqual(naive, {
+      job: "naive-omega",
+      cells: 1,
+      redBefore: 1,
+      redPoints: ["after-shipment-before-ack"],
+      operated: true,
+      redAfter: 1,
+      reason: null,
+    });
+    assert.equal(afterlife?.reason, "it is the reference port");
+
+    // The Surgeon operated, but the Gatekeeper judged nothing yet: no after picture for that job.
+    const [, notJudged] = jobAutopsies(rows, [], [triage]);
+    assert.equal(notJudged?.operated, true);
+    assert.equal(notJudged?.redAfter, null);
+    // Without a triage the Gatekeeper's records alone say which job was operated.
+    assert.deepEqual(
+      jobAutopsies(rows, [record]).map((job) => [job.job, job.operated, job.redAfter, job.reason]),
+      [
+        ["legacy", false, null, null],
+        ["naive-omega", true, 0, null],
+        ["afterlife-omega", false, null, null],
+      ],
+    );
   });
 });

@@ -1,6 +1,7 @@
 // The Night Clerk's Morning Report. writeMorningReport renders the night's
 // facts in the style MORNING_REPORT_STYLE names (default coroner), with every
-// time shown in the zone MORNING_REPORT_TZ names (default UTC), lets the
+// time shown in the zone MORNING_REPORT_TZ names, else AFTERLIFE_TZ (the
+// night-shift log's zone), else UTC, lets the
 // optional voice pass rewrite the text, writes `morning/<night>.md` and
 // `morning/<night>.html`, each to a temp file that is then renamed, and posts
 // the short version to Discord when DISCORD_WEBHOOK_URL is set.
@@ -39,7 +40,7 @@ export type Fetch = typeof fetch;
 export type ReportOptions = {
   /** Where the report is written. Default `morning`. */
   dir?: string;
-  /** Read for MORNING_REPORT_STYLE, MORNING_REPORT_TZ, MORNING_REPORT_VOICE, DISCORD_WEBHOOK_URL and the model. Default process.env. */
+  /** Read for MORNING_REPORT_STYLE, MORNING_REPORT_TZ (else AFTERLIFE_TZ), MORNING_REPORT_VOICE, DISCORD_WEBHOOK_URL and the model. Default process.env. */
   env?: Env;
   /** Posts to Discord. Default the global fetch. */
   fetch?: Fetch;

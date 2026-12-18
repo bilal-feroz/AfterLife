@@ -1,0 +1,2516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>tirion session sess_4e95954111c4c6ca</title>
+  <style>
+:root{
+  color-scheme:dark;
+  --bg:#0d141d;--bg-rgb:13 20 29;
+  /* a fill between the ground and a surface. A terminal has no rung here because it never fills a region it only tints. */
+  --bg-soft:#101720;--bg-soft-rgb:16 23 32;
+  --surface:#151c24;--surface-rgb:21 28 36;
+  --bg-panel:#151c24;--bg-panel-rgb:21 28 36;
+  --surface-strong:#102237;--surface-strong-rgb:16 34 55;
+  --text:#ebf0f8;--text-rgb:235 240 248;
+  /* one step under the foreground, still above prose. A long web page ranks text three ways where a terminal row ranks it two. */
+  --text-dim:#d7dde6;--text-dim-rgb:215 221 230;
+  --prose:#bbc3ce;--prose-rgb:187 195 206;
+  --muted:#bbc3ce;--muted-rgb:187 195 206;
+  /* UI_QUIET lifted a sixth of the way toward UI_MUTED: the web asks 4.5:1 of the micro sizes this token sets, and a terminal's quiet rung can sit just under that. It stays below prose, so the ordering still holds. */
+  --faint:#99a2b0;--faint-rgb:153 162 176;
+  --line:#747f8e;--line-rgb:116 127 142;
+  --line-strong:#9ca6b3;--line-strong-rgb:156 166 179;
+  /* UI_RAIL is sized for a terminal cell; a 1px web hairline at that value disappears under browser antialiasing. Lifted toward UI_STRUCTURE far enough to survive, still well below it. */
+  --rail:#5c6673;--rail-rgb:92 102 115;
+  --structure:#9ca6b3;--structure-rgb:156 166 179;
+  --heading:#be90ea;--heading-rgb:190 144 234;
+  --link:#66a9ff;--link-rgb:102 169 255;
+  --names:#f072b3;--names-rgb:240 114 179;
+  --mode:#f79e77;--mode-rgb:247 158 119;
+  --mode-ask:#cd9c0e;--mode-ask-rgb:205 156 14;
+  --mode-freehand:#23b4d0;--mode-freehand-rgb:35 180 208;
+  --mode-plan:#fc94fc;--mode-plan-rgb:252 148 252;
+  --mode-build:#f79e77;--mode-build-rgb:247 158 119;
+  --mode-orchestrate:#29ae49;--mode-orchestrate-rgb:41 174 73;
+  --sep:#747f8e;--sep-rgb:116 127 142;
+  --accent:#297ee5;--accent-rgb:41 126 229;
+  --amber:#297ee5;--amber-rgb:41 126 229;
+  /* text set ON the accent. A terminal never fills a cell with the accent and writes into it, so it authors no counterpart. */
+  --accent-ink:#040c16;--accent-ink-rgb:4 12 22;
+  --shimmer:#237fe8;--shimmer-rgb:35 127 232;
+  --cyan:#70c8da;--cyan-rgb:112 200 218;
+  --ok:#2ca395;--ok-rgb:44 163 149;
+  --warn:#ffe156;--warn-rgb:255 225 86;
+  --error:#ff5950;--error-rgb:255 89 80;
+  --waiting:#8d76fa;--waiting-rgb:141 118 250;
+  --rose:#ff5950;--rose-rgb:255 89 80;
+  --blue:#66a9ff;--blue-rgb:102 169 255;
+  --info:#66a9ff;--info-rgb:102 169 255;
+  --magenta:#f072b3;--magenta-rgb:240 114 179;
+  --tr-user:#ebf0f8;--tr-user-rgb:235 240 248;
+  --tr-tool:#bbc3ce;--tr-tool-rgb:187 195 206;
+}
+/* ============================================================
+   THE SHARED WEB CHROME SHEET.
+
+   One file, two consumers: the HTML session export bakes it into
+   its inline <style> block (`asc_brand::web::CHROME_CSS`), and
+   the session and cost-report exports import it. Neither authors these values.
+
+   What lives here is exactly what the terminal has no token for:
+   the type scale, the vertical rhythm and the column. A terminal's
+   grid is a hardware fact; on the web it has to be declared, so it
+   is declared once.
+
+   What does NOT live here: colour. Every colour on both surfaces
+   resolves through asc-brand's palette tables, emitted as a
+   :root block by `asc_brand::web::WebPalette::css_tokens`. A hex
+   value in this file would be the drift the sheet exists to end.
+   ============================================================ */
+
+:root {
+  /* --- FACES ------------------------------------------------------
+     Structure is mono, prose is not. Both stacks are local-font
+     only: an exported page must lay out identically offline, years
+     later, on a machine that has never reached a font CDN.        */
+  --mono: "SFMono-Regular", "Cascadia Code", "JetBrains Mono", "Liberation Mono",
+    Menlo, Consolas, monospace;
+  --sans: Inter, "Segoe UI", ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+
+  /* Soft chrome: the largest radius the product draws. A terminal
+     has square cells; 2px is the concession, not a starting point. */
+  --radius: 2px;
+
+  /* --- TYPE SCALE -------------------------------------------------
+     Five steps plus the tagline step, and the gaps between them are
+     wide enough to read as rank rather than as noise. `micro` is the
+     ONLY small step: a wire label is a tab on a drawer, not the
+     drawer's title.
+
+     Calibrated against well-set reference landings measured in the
+     same Chrome at 1440/100%. Mono runs ~15% wider than the sans
+     those pages set, so the big steps sit at the low end of the
+     reference range and the body at the reference 16px.
+     At 1440: hero 54px, display 34px, section 29px, body 16px.     */
+  --t-hero: clamp(2.3rem, 3.5vw + 0.3rem, 3.4rem);
+  --t-display: clamp(1.65rem, 1.75vw + 0.55rem, 2.3rem);
+  --t-section: clamp(1.45rem, 1.3vw + 0.65rem, 1.9rem);
+  --t-sub: clamp(1.02rem, 0.25vw + 0.95rem, 1.16rem);
+  --t-body: 1rem;
+  --t-ask: clamp(1.1rem, 0.45vw + 0.98rem, 1.28rem);
+  --t-micro: 0.8rem;
+
+  /* --- VERTICAL RHYTHM --------------------------------------------
+     One ladder, used everywhere. Section padding, the gap under a
+     heading, the gap between rows and the gap between a rule and its
+     body all come from these, so edges line up down the page instead
+     of each block inventing its own spacing.                        */
+  --s-1: 0.4rem;
+  --s-2: 0.75rem;
+  --s-3: 1.15rem;
+  --s-4: clamp(1.4rem, 2vw, 2rem);
+  --s-5: clamp(2rem, 3.2vw, 3.2rem);
+  --s-6: clamp(3rem, 5.4vw, 5.5rem);
+
+  /* --- THE COLUMN -------------------------------------------------
+     Every framed surface is this wide and no wider, so section arms
+     line up in one vertical run down the page and every block of
+     prose starts on the same pixel. Two edges exist and only two:
+     the wire edge, and the content edge one inset inside it — which
+     is the product's own two-cell body indent. 1440 rather than
+     1180: a terminal frame runs the width of its window. Prose still
+     measures itself in ch, so nothing runs long.                   */
+  --gutter: clamp(16px, 4.2vw, 64px);
+  --column: 1440px;
+  --enc-inset: clamp(14px, 1.9vw, 26px);
+}
+@media print{
+:root{
+  color-scheme:light;
+  --bg:#ffffff;--bg-rgb:255 255 255;
+  /* a fill between the ground and a surface. A terminal has no rung here because it never fills a region it only tints. */
+  --bg-soft:#fbfcfd;--bg-soft-rgb:251 252 253;
+  --surface:#f9fbfc;--surface-rgb:249 251 252;
+  --bg-panel:#f9fbfc;--bg-panel-rgb:249 251 252;
+  --surface-strong:#f1f7fd;--surface-strong-rgb:241 247 253;
+  --text:#0f1b2b;--text-rgb:15 27 43;
+  /* one step under the foreground, still above prose. A long web page ranks text three ways where a terminal row ranks it two. */
+  --text-dim:#202d3f;--text-dim-rgb:32 45 63;
+  --prose:#37465b;--prose-rgb:55 70 91;
+  --muted:#37465b;--muted-rgb:55 70 91;
+  /* UI_QUIET lifted a sixth of the way toward UI_MUTED: the web asks 4.5:1 of the micro sizes this token sets, and a terminal's quiet rung can sit just under that. It stays below prose, so the ordering still holds. */
+  --faint:#485b74;--faint-rgb:72 91 116;
+  --line:#627185;--line-rgb:98 113 133;
+  --line-strong:#47586e;--line-strong-rgb:71 88 110;
+  /* UI_RAIL is sized for a terminal cell; a 1px web hairline at that value disappears under browser antialiasing. Lifted toward UI_STRUCTURE far enough to survive, still well below it. */
+  --rail:#97a4b5;--rail-rgb:151 164 181;
+  --structure:#47586e;--structure-rgb:71 88 110;
+  --heading:#67398c;--heading-rgb:103 57 140;
+  --link:#024b97;--link-rgb:2 75 151;
+  --names:#a4126c;--names-rgb:164 18 108;
+  --mode:#824022;--mode-rgb:130 64 34;
+  --mode-ask:#1a12e0;--mode-ask-rgb:26 18 224;
+  --mode-freehand:#106a89;--mode-freehand-rgb:16 106 137;
+  --mode-plan:#770b5f;--mode-plan-rgb:119 11 95;
+  --mode-build:#824022;--mode-build-rgb:130 64 34;
+  --mode-orchestrate:#0e6634;--mode-orchestrate-rgb:14 102 52;
+  --sep:#627185;--sep-rgb:98 113 133;
+  --accent:#126ed3;--accent-rgb:18 110 211;
+  --amber:#126ed3;--amber-rgb:18 110 211;
+  /* text set ON the accent. A terminal never fills a cell with the accent and writes into it, so it authors no counterpart. */
+  --accent-ink:#020a14;--accent-ink-rgb:2 10 20;
+  --shimmer:#0072e0;--shimmer-rgb:0 114 224;
+  --cyan:#015259;--cyan-rgb:1 82 89;
+  --ok:#047368;--ok-rgb:4 115 104;
+  --warn:#686501;--warn-rgb:104 101 1;
+  --error:#c11d26;--error-rgb:193 29 38;
+  --waiting:#6b3fd4;--waiting-rgb:107 63 212;
+  --rose:#c11d26;--rose-rgb:193 29 38;
+  --blue:#024b97;--blue-rgb:2 75 151;
+  --info:#024b97;--info-rgb:2 75 151;
+  --magenta:#a4126c;--magenta-rgb:164 18 108;
+  --tr-user:#0f1b2b;--tr-user-rgb:15 27 43;
+  --tr-tool:#37465b;--tr-tool-rgb:55 70 91;
+}
+}
+/* ==========================================================================
+   THE CHROME EVERY EXPORTED PAGE IS DRAWN IN.
+
+   One file, two consumers: the session page and the cost report. Both are the
+   product seen through a browser rather than a document about it, so both open
+   with the same identity band, frame their sections in the same enclosure, and
+   measure every proportion with the same gauge. A vocabulary that existed
+   twice would be a vocabulary that differed once.
+
+   The marks, traced from the shipped terminal frame:
+     ╶──━━ tirion ━━──╴      identity band (the star drawn before the name)
+     ╶──━━ Title    state  a section's title band, a TUI window's
+     ╶──   caveat          its closing band
+     ━━━━━━━━──────── 49%   the gauge
+
+   Colour law: one colour per meaning, the terminal's. Titles and headings in
+   the heading ink, saved money in ok, problems in warn and err, each mode
+   and access word in its own colour, facts in quiet; running text never
+   takes a hue.
+
+   This sheet authors no colour and no type scale. The palette arrives as a
+   :root block resolved from asc-brand at render time; the geometry comes
+   from that crate's shared web sheet. Everything here is layout.
+   ========================================================================== */
+
+/* ==========================================================================
+   THE GAUGE  ━━━━━━━━────────
+   The terminal's gauge: whenever a number on this page is a proportion it is
+   drawn as the spent run in the heavy stroke against a light track, set as
+   literal glyph runs, never as block shades or a painted bar. An absolute
+   count never gets one: there would be nothing for the empty cells to mean.
+   The tracking is what keeps the cells reading as cells. The spent run takes
+   the measured tone, the strong ink for an amount and ok for a saving, and
+   the track the rail ink.
+   ========================================================================== */
+.gauge {
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 1.05em;
+  letter-spacing: 0.1em;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.gauge b {
+  color: var(--text);
+  font-weight: inherit;
+}
+.gauge[data-tone="saving"] b {
+  color: var(--ok);
+}
+.gauge i {
+  color: var(--rail);
+  font-style: normal;
+}
+
+/* A MARK hangs before its words, as the terminal's do: hidden from assistive
+   technology in the markup and unselectable here, so a reader and a copy from
+   the browser both get the words alone. An empty mark keeps its cell. */
+.mark {
+  font-family: var(--mono);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* A figure is a column before it is a word. Every number that shares a column
+   with another number sets in tabular figures, so the digits stack. */
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   THE IDENTITY BAND — the first row every tirion window paints.
+   ╶──━━ tirion ━━──╴
+   The arms are the brand's own, the strokes the terminal's band draws
+   (ChromeMarks::title_arm and closing_arm), each in one .enc-arm span with no
+   opacity taper. The page draws the brand's star before the name.
+   ========================================================================== */
+.band {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  border-bottom: 1px solid rgb(var(--line-rgb) / 0.42);
+  background: rgb(var(--bg-rgb) / 0.93);
+  -webkit-backdrop-filter: blur(9px);
+  backdrop-filter: blur(9px);
+}
+.id-band {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.55rem;
+  padding: 12px var(--gutter) 8px;
+  font-family: var(--mono);
+  font-size: 0.98rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+.id-arm {
+  flex: 0 0 auto;
+  color: var(--structure);
+}
+.id-brand {
+  display: inline-flex;
+  align-self: center;
+  flex: 0 0 auto;
+  line-height: 0;
+}
+.wordmark {
+  color: var(--text);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* the page's own status row, in the product's status idiom */
+.band-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+  width: min(var(--column), 100%);
+  margin: 0 auto;
+  padding: 0 var(--gutter) 9px;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.01em;
+}
+.band-status .sep {
+  color: var(--rail);
+}
+.band-status b {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   THE ENCLOSURE — the page's structural unit, a TUI window.
+     ╶──━━ Title                                            state
+       lead
+       body
+     ╶──   caveat
+   No box, no radius, and no rule run on to the edge: two arms are the frame,
+   the two every terminal window is drawn with. The title band carries the
+   section's name in the heading ink and its state at the column's right edge
+   in quiet; the closing band carries the caveat three cells after the short
+   arm, as a key binds after its text.
+   ========================================================================== */
+.enclosure {
+  display: block;
+  width: min(var(--column), 100%);
+  margin: 0 auto;
+  padding: var(--s-5) var(--gutter);
+}
+
+.enc-rule {
+  display: flex;
+  align-items: baseline;
+  font-family: var(--mono);
+  font-size: 0.88rem;
+  line-height: 1.35;
+}
+/* The strokes join cell to cell, as box-drawing does in a terminal. A copy
+   leaves them out, as the terminal's copy does, while the title and the caveat
+   beside them are words a reader may want to quote. WebKit honours only the
+   prefixed property. */
+.enc-arm {
+  flex: 0 0 auto;
+  color: var(--structure);
+  letter-spacing: 0;
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.enc-open {
+  flex-wrap: wrap;
+  column-gap: 1ch;
+}
+.enc-title {
+  margin: 0;
+  max-width: none;
+  color: var(--heading);
+  font-family: var(--mono);
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.enc-state {
+  margin-left: auto;
+  padding-left: 3ch;
+  color: var(--faint);
+  font-size: 0.9rem;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+/* A band's words wrap rather than clip. A caveat stays readable at the widths
+   of the figure it qualifies, and its arm sits on the caveat's first line. */
+.enc-close {
+  column-gap: 3ch;
+  line-height: 1.5;
+}
+.enc-label {
+  min-width: 0;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+.enc-body {
+  padding: var(--s-3) 0 var(--s-3) 3ch;
+}
+/* The lead: one bold line with the figures a reader came for, each in its
+   meaning ink. */
+.enc-lead {
+  margin: 0 0 var(--s-3);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 1.18rem;
+  font-weight: 700;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.sep {
+  color: var(--sep);
+  font-weight: 400;
+}
+/* A heading inside a section: bold, in the heading ink. */
+.enc-heading {
+  margin: var(--s-4) 0 var(--s-2);
+  color: var(--heading);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+/* The meaning inks a figure takes: saved money and a done result in ok, a
+   problem in warn or err, and each mode word in its own colour. */
+.m-ok {
+  color: var(--ok);
+}
+.m-warn {
+  color: var(--warn);
+  font-weight: 700;
+}
+.m-err {
+  color: var(--error);
+  font-weight: 700;
+}
+.mode {
+  color: var(--mode);
+}
+.mode-ask {
+  color: var(--mode-ask);
+}
+.mode-freehand {
+  color: var(--mode-freehand);
+}
+.mode-plan {
+  color: var(--mode-plan);
+}
+.mode-build {
+  color: var(--mode-build);
+}
+.mode-orchestrate {
+  color: var(--mode-orchestrate);
+}
+.enc-head {
+  display: grid;
+  gap: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+.enc-head p {
+  max-width: 72ch;
+  color: var(--prose);
+}
+
+/* A character a reader cannot see, spelled as its escape the way Tirion's screen
+   spells it (`\u{202e}`): one token in the mono face, in the ink around it,
+   with a dotted underline so the eye finds it. A run may wrap between its
+   escapes, never inside one; the run's title names what it is. */
+.esc {
+  font-family: var(--mono);
+  white-space: nowrap;
+  text-decoration: underline dotted var(--rail);
+  text-underline-offset: 0.2em;
+}
+
+/* ==========================================================================
+   THE CAVEAT — the sentence a section cannot be read correctly without.
+   A warn-coloured edge, a lead line, and the body under it.
+   ========================================================================== */
+.caveat {
+  max-width: 72ch;
+  margin-top: var(--s-3);
+  padding-left: var(--enc-inset);
+  border-left: 2px solid var(--warn);
+}
+.caveat p {
+  color: var(--text-dim);
+}
+.caveat p + p {
+  margin-top: 0.6rem;
+}
+.caveat .lead {
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   FOOTER — the exit mirror: a status line, not a sitemap.
+   ========================================================================== */
+.site-footer {
+  margin-top: var(--s-5);
+  padding: var(--s-4) 0 var(--s-6);
+  border-top: 1px solid rgb(var(--line-rgb) / 0.36);
+}
+.foot-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-4);
+  width: min(var(--column), 100%);
+  margin: 0 auto;
+  padding-inline: var(--gutter);
+}
+.foot-id {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 52ch;
+}
+.foot-id .mark-line {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-family: var(--mono);
+  font-size: 1rem;
+}
+.foot-id p {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  line-height: 1.7;
+}
+.foot-id b {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.foot-files {
+  display: grid;
+  gap: 0.3rem;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+.foot-files b {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+.foot-files .sep {
+  color: var(--rail);
+}
+
+/* ==========================================================================
+   RESPONSIVE — a terminal row truncates at the wall, it never pushes it.
+   ========================================================================== */
+/* A short desktop or zoomed viewport needs the same reading space as a narrow
+   screen. The header scrolls away with the document in either case. */
+@media (max-width: 760px), (max-height: 480px) {
+  .band {
+    position: static;
+  }
+}
+
+@media (max-width: 760px) {
+  .id-band {
+    justify-content: flex-start;
+    font-size: 0.92rem;
+  }
+  .id-arm-left {
+    display: none;
+  }
+
+  /* The status wraps between its facts and never cuts one: a narrow page and
+     a printed one have no sideways scroll to bring a clipped fact back. Each
+     fact moves to the next line whole; only a fact wider than the row breaks
+     inside itself. */
+  .band-status {
+    row-gap: 0.2rem;
+    padding-bottom: 4px;
+  }
+  .band-status > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .enc-body {
+    padding-left: 10px;
+  }
+}
+
+/* ==========================================================================
+   PRINT — an export is a document, and a document gets printed. The arms, the
+   titles in the heading ink and the gauges print as drawn; the paper token
+   table is emitted beside this sheet.
+   ========================================================================== */
+@media print {
+  .band {
+    position: static;
+    background: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .enclosure {
+    padding-block: 14pt;
+    break-inside: auto;
+  }
+  /* A section's title stays with the body it opens, and its caveat with the
+     body it closes; nothing glues a caveat to the next section's title. */
+  .enc-open,
+  .enc-heading {
+    break-after: avoid;
+  }
+  .enc-close {
+    break-before: avoid;
+  }
+  .caveat {
+    break-inside: avoid;
+  }
+  @page {
+    margin: 16mm;
+  }
+}
+
+/* ==========================================================================
+   FORCED COLOURS — the browser throws the palette away. Everything the page
+   distinguishes has to survive as glyph, word, weight and BORDER. The
+   enclosures' arms are glyphs, so they survive as drawn.
+   ========================================================================== */
+@media (forced-colors: active) {
+  /* The gauge is text, so it survives — but its two runs distinguish
+     themselves by hue, which is gone. Underline the filled run: the rungs
+     are already different glyphs, and this keeps the boundary readable when
+     every ink is the same. */
+  .gauge b {
+    text-decoration: underline;
+  }
+  .caveat {
+    border-left: 3px solid CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+/* ==========================================================================
+   THE EXPORTED SESSION PAGE.
+
+   Self-contained by contract: the page executes nothing and fetches nothing —
+   no stylesheet reference, no font declaration, no external asset reference,
+   no script. Everything the browser needs is between the first and last byte
+   of the file this sheet is baked into. It is opened from a filesystem,
+   offline, possibly years after the session it describes. The self-containment
+   test sweeps for the exact spellings, so this note names none of them.
+
+   This sheet authors no colour and no type scale. The palette arrives as a
+   :root block resolved from asc-brand at render time; the geometry comes
+   from that crate's shared web sheet. Everything here is layout.
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  background: var(--bg);
+  scroll-padding-top: 10rem;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.62;
+  -webkit-font-smoothing: antialiased;
+}
+p {
+  margin: 0;
+  color: var(--prose);
+}
+/* All six levels, not the four the page authors itself: a model's answer is
+   rendered Markdown, so `h5` and `h6` reach this page too, and the user-agent
+   default they would otherwise keep is a 1.67em margin on both sides — a hole
+   under every subheading in the most valuable block on the page. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  line-height: 1.1;
+  text-wrap: balance;
+}
+h2 {
+  max-width: 34ch;
+  font-size: var(--t-section);
+}
+h3 {
+  font-size: var(--t-sub);
+  letter-spacing: -0.012em;
+  line-height: 1.2;
+}
+a {
+  color: inherit;
+}
+code,
+kbd {
+  padding: 0.05em 0.32em;
+  background: var(--surface);
+  border: 1px solid rgb(var(--cyan-rgb) / 0.26);
+  border-radius: var(--radius);
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 0.92em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  overflow-wrap: anywhere;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.skip-link {
+  position: absolute;
+  top: 0.5rem;
+  left: var(--gutter);
+  z-index: 50;
+  padding: var(--s-2);
+  transform: translateY(-200%);
+  background: var(--surface);
+  color: var(--text);
+}
+.skip-link:focus {
+  transform: none;
+}
+a:focus-visible,
+summary:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 3px;
+  border-radius: var(--radius);
+}
+
+/* The ramp, the gauge, the identity band, the window, the caveat and the
+   footer are the vocabulary every exported page shares; they
+   live in `export_chrome.css`, which is baked in ahead of this sheet. What
+   follows is only what the SESSION page adds to them. */
+
+/* The withheld chip: a caution, not a primary action, so it takes the quiet
+   ink and a dotted underline. */
+.withheld-chip {
+  margin-left: auto;
+  border-bottom: 1px dotted rgb(var(--faint-rgb) / 0.6);
+  color: var(--faint);
+  text-decoration: none;
+}
+.withheld-chip:hover {
+  border-bottom-color: var(--text);
+  color: var(--text);
+}
+/* The share warning rides the status line on a wide screen; on a narrow one it
+   moves to its own row, because it is the one fact that must never be the part
+   of the row that scrolled off. */
+.band-share {
+  display: none;
+}
+.section-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem var(--s-3);
+  width: min(var(--column), 100%);
+  margin: 0 auto;
+  padding: 0 var(--gutter) var(--s-2);
+  font-family: var(--mono);
+  font-size: var(--t-micro);
+}
+.section-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  color: var(--muted);
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 0.4em;
+}
+.section-nav a:hover,
+.section-nav a:focus-visible {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
+.enclosure,
+.section-nav,
+.band-status,
+.band-share,
+.foot-grid {
+  width: min(var(--column), 78rem, 100%);
+}
+
+/* ==========================================================================
+   THE TASK — the whole reason the page exists, drawn as the transcript draws
+   a turn:
+     › the prompt, on the band's tint
+     ╶── Answer ──────────
+   ========================================================================== */
+.prompt-band {
+  display: grid;
+  grid-template-columns: 1ch minmax(0, 1fr);
+  gap: 0 1ch;
+  align-items: baseline;
+  padding: var(--s-2) 1ch;
+  background: var(--surface-strong);
+}
+.prompt-mark {
+  color: var(--text);
+  font-weight: 700;
+  line-height: inherit;
+}
+.ask-text {
+  max-width: 64ch;
+  margin: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--t-ask);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  text-wrap: pretty;
+}
+/* The Answer line: the closing arm in the separator ink, the word quiet, and
+   a rule in the rail ink to the column's edge. The rule is a border, which a
+   forced-colour mode keeps. */
+.answer-line {
+  display: flex;
+  align-items: baseline;
+  gap: 1ch;
+  max-width: none;
+  margin: var(--s-4) 0 var(--s-2);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  font-weight: 400;
+}
+.answer-line .enc-arm {
+  color: var(--line);
+}
+.answer-line::after {
+  flex: 1;
+  align-self: center;
+  border-top: 1px solid var(--rail);
+  content: "";
+}
+.reply-body {
+  display: grid;
+  gap: 1.05rem;
+  min-width: 0;
+  max-width: 82ch;
+  overflow-wrap: anywhere;
+}
+.prompt-fold {
+  margin: var(--s-3) 0 0;
+  max-width: 78ch;
+}
+.prompt-text {
+  font-size: 0.95rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* A prompt's attachments, as the terminal's band lists them: `Attached` in
+   quiet, then a row for each, its name in the secondary ink and its facts in
+   quiet. A pasted text and an attached file fold over the text the model
+   received. A token in the prompt's words takes the secondary ink, as the band
+   paints it. */
+.att-token {
+  color: var(--text-dim);
+  font-weight: 400;
+}
+.attached {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0 2ch;
+  align-items: baseline;
+  margin: var(--s-2) 0 0;
+  font-family: var(--mono);
+  font-size: 0.88rem;
+}
+.prompt-band > .attached,
+.prompt-band > .model-text {
+  grid-column: 2;
+}
+.attached-word {
+  color: var(--faint);
+}
+.attached-rows {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.att-name {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+a.att-name {
+  text-decoration: underline dotted;
+  text-underline-offset: 0.25em;
+}
+.att-facts {
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+details.fold.att-fold {
+  border-top: 0;
+}
+details.att-fold > summary,
+.att-row {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A row that opens starts its caret in the gap before the names, so it names
+   its attachment where every other row does. */
+details.att-fold > summary {
+  min-height: 0;
+  margin-left: -2ch;
+  padding: 0;
+  font-size: inherit;
+}
+details.att-fold > summary::before {
+  display: inline-block;
+  width: 2ch;
+}
+.att-text {
+  margin: 0;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.model-text {
+  margin: var(--s-2) 0 0;
+  max-width: 78ch;
+}
+.reply-body h3,
+.reply-body h4,
+.reply-body h5,
+.reply-body h6 {
+  margin: 0.4rem 0 0;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: var(--t-sub);
+  font-weight: 600;
+  line-height: 1.2;
+}
+/* The answer's opening heading is the payoff — the one line a reader who never
+   scrolls further still gets — so it takes display rank whatever level the
+   model wrote it at. Every heading below it is a signpost inside the answer. */
+.reply-body > :is(h3, h4, h5, h6):first-child {
+  max-width: 30ch;
+  margin-top: 0;
+  color: var(--text);
+  font-size: var(--t-display);
+  letter-spacing: -0.03em;
+}
+.reply-body p {
+  max-width: 68ch;
+  color: var(--prose);
+  line-height: 1.66;
+}
+.reply-body strong,
+.reply-body b {
+  color: var(--text);
+  font-weight: 600;
+}
+.reply-body ul,
+.reply-body ol {
+  margin: 0;
+  padding-left: 1.15rem;
+  max-width: 68ch;
+  color: var(--prose);
+}
+.reply-body li {
+  margin: 0.18rem 0;
+}
+.reply-body li::marker {
+  color: var(--rail);
+}
+.reply-body ul ul,
+.reply-body ol ol,
+.reply-body ul ol,
+.reply-body ol ul {
+  margin-top: 0.18rem;
+}
+.reply-body blockquote {
+  margin: 0;
+  padding-left: var(--enc-inset);
+  border-left: 1px solid var(--rail);
+}
+.reply-body a {
+  border-bottom: 1px dotted rgb(var(--cyan-rgb) / 0.6);
+  color: var(--cyan);
+  text-decoration: none;
+}
+.reply-body hr {
+  height: 0;
+  border: 0;
+  border-top: 1px solid rgb(var(--rail-rgb) / 0.8);
+}
+.reply-body table {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+.reply-body th,
+.reply-body td {
+  padding: 0.65rem 0.9rem;
+  border-bottom: 1px solid rgb(var(--rail-rgb) / 0.7);
+  text-align: left;
+  vertical-align: top;
+  color: var(--text-dim);
+}
+.reply-body th {
+  background: var(--bg-soft);
+  color: var(--faint);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.reply-body pre.md-code {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--s-3);
+  overflow: auto;
+  background: var(--bg-soft);
+  border: 1px solid rgb(var(--line-rgb) / 0.34);
+  border-radius: var(--radius);
+  line-height: 1.6;
+}
+.reply-body pre.md-code code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  white-space: pre;
+  overflow-wrap: normal;
+}
+.reply-body pre.md-code[data-lang]::before {
+  content: attr(data-lang);
+  display: block;
+  margin-bottom: var(--s-2);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--t-micro);
+  letter-spacing: 0.08em;
+}
+.md-url {
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+/* ==========================================================================
+   WHAT IT TOUCHED — the ledger.
+   Every distinction is said three ways: by weight-glyph, by word, and only
+   then by hue. A printed page, or a forced-colour one, loses nothing.
+   ========================================================================== */
+.ledger {
+  display: grid;
+  gap: 0;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+.ledger-head,
+.ledger-row {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr) 4.5rem;
+  gap: 0 0.7rem;
+  align-items: baseline;
+  padding: 0.55rem 0;
+}
+.ledger-head {
+  margin-bottom: 0.2rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid rgb(var(--line-rgb) / 0.34);
+  color: var(--faint);
+  font-size: var(--t-micro);
+  letter-spacing: 0.1em;
+}
+.ledger-row + .ledger-row {
+  border-top: 1px solid rgb(var(--rail-rgb) / 0.5);
+}
+.ledger-verb {
+  color: var(--muted);
+}
+.ledger-path {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.ledger-path .dir {
+  color: var(--faint);
+}
+.ledger-count {
+  color: var(--faint);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* One row kind is louder than the rest: the file that CHANGED. The verb says
+   it, in bold, and the rows sort heaviest first, so the page reads the same
+   with every hue gone. */
+.ledger-row[data-act="wrote"] .ledger-verb {
+  color: var(--text);
+  font-weight: 700;
+}
+.ledger-row[data-act="wrote"] .ledger-path {
+  color: var(--text);
+}
+.ledger-note {
+  margin-top: var(--s-3);
+  max-width: 78ch;
+  color: var(--faint);
+  font-size: 0.86rem;
+}
+.ledger-note strong {
+  color: var(--text-dim);
+}
+.ledger-note a {
+  color: var(--faint);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ==========================================================================
+   COST — half the receipt.
+     ━━━━━━━━──────── 49%  — the terminal's gauge, ruling a proportion
+   ========================================================================== */
+.receipt {
+  display: grid;
+  gap: var(--s-3);
+}
+.ratio {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 1.02rem;
+  letter-spacing: 0.06em;
+}
+.ratio .gauge {
+  font-size: 1.15rem;
+  letter-spacing: 0.16em;
+}
+.ratio-pct {
+  color: var(--text);
+  font-weight: 600;
+}
+.ratio-note {
+  color: var(--muted);
+  font-size: 0.88rem;
+  letter-spacing: 0;
+}
+.rows {
+  display: grid;
+  gap: 0;
+  max-width: 64rem;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  gap: 0 1rem;
+  align-items: baseline;
+  padding: 0.55rem 0;
+}
+.row + .row {
+  border-top: 1px solid rgb(var(--rail-rgb) / 0.5);
+}
+.row dt,
+.row .k {
+  color: var(--faint);
+}
+.row dd,
+.row .v {
+  margin: 0;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.row .v b {
+  color: var(--text);
+  font-weight: 600;
+}
+.row .v .q {
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--faint);
+  font-family: var(--sans);
+  font-size: 0.9rem;
+}
+
+/* ==========================================================================
+   WHAT IT SAVED — the other half of the receipt.
+
+   A saving that cost more than it saved is a real outcome, and no amount
+   carries a sign for the reader to miss: the verdict cell says "cost", the
+   bullet is ∆, and only then does the row take the warn tint. Print and forced
+   colours take the tint away and lose nothing. A group outside the total —
+   the standard features and the provider's cache — is quiet throughout.
+   ========================================================================== */
+.savings {
+  display: grid;
+  gap: 0;
+  font-family: var(--mono);
+  font-size: 0.88rem;
+}
+/* The verdict column is sized for its longest words, `no price yet`. Wrapping
+   it doubled that row's height and dropped the word onto a second line where it
+   no longer read as the answer to the figure beside it. */
+.saving-head,
+.saving-row {
+  display: grid;
+  grid-template-columns:
+    1.4em minmax(0, 1fr) 7.5rem 8.2rem 10.5rem 4.5rem;
+  gap: 0 0.7rem;
+  align-items: baseline;
+  padding: 0.65rem 0;
+}
+.saving-head > :last-child {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.saving-verdict {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.saving-head {
+  margin-bottom: 0.2rem;
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid rgb(var(--line-rgb) / 0.34);
+  color: var(--faint);
+  font-size: var(--t-micro);
+  letter-spacing: 0.1em;
+}
+.saving-row + .saving-row {
+  border-top: 1px solid rgb(var(--rail-rgb) / 0.5);
+}
+.saving-mark {
+  color: var(--warn);
+  font-weight: 700;
+}
+.saving-name {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.saving-usd {
+  color: var(--text-dim);
+}
+.saving-share {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  white-space: nowrap;
+}
+.share-pct {
+  color: var(--faint);
+}
+.saving-events {
+  color: var(--faint);
+}
+.event-unit {
+  display: none;
+}
+.saving-detail {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  min-width: 0;
+  margin-top: 0.3rem;
+  color: var(--faint);
+  font-family: var(--sans);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+/* A row in the total that saved: saved money in the ok ink. */
+.saving-row[data-verdict="saved"] .saving-usd,
+.saving-net[data-verdict="saved"] .saving-usd {
+  color: var(--ok);
+  font-weight: 600;
+}
+/* A row that cost more than it saved: the third carrier, after the word and
+   the mark. */
+.saving-row[data-verdict="cost"] .saving-usd,
+.saving-row[data-verdict="cost"] .saving-verdict,
+.saving-net[data-verdict="cost"] .saving-usd,
+.saving-net[data-verdict="cost"] .saving-verdict {
+  color: var(--warn);
+  font-weight: 600;
+}
+.saving-row[data-verdict="unpriced"] .saving-usd {
+  color: var(--structure);
+}
+/* A group outside the total takes the quiet ink whatever its rows did. Its
+   money is not in the total, so it never wears the ok ink of money that is,
+   nor the warn ink of a row that cost the total money. */
+.savings[data-counted="false"] .saving-row .saving-name,
+.savings[data-counted="false"] .saving-row .saving-usd,
+.savings[data-counted="false"] .saving-row .saving-verdict {
+  color: var(--muted);
+  font-weight: 400;
+}
+/* The session total sums what the columns above it do NOT: the shares have
+   no total, and two byte columns of different resources must never be added.
+   So it is its own row rather than a table footer that implies a column sum. */
+.saving-net {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, 1fr) 7.5rem 8.2rem 10.5rem 4.5rem;
+  gap: 0 0.7rem;
+  align-items: baseline;
+  margin-top: 0.2rem;
+  padding: 0.44rem 0 0;
+  border-top: 1px solid rgb(var(--line-rgb) / 0.44);
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+.saving-net .saving-name {
+  color: var(--faint);
+  letter-spacing: 0.06em;
+}
+.savings-notes {
+  margin-top: var(--s-4);
+}
+.savings-notes .ledger-note {
+  margin-top: 0;
+}
+
+/* ==========================================================================
+   WHAT IT DELEGATED — a session's shape is a TREE.
+   Each delegate is one block with its own ask, verdict and work. Its calls
+   nest under it; they are never interleaved into the parent's stream, which
+   is what turned the old page into four hundred undifferentiated rows.
+   ========================================================================== */
+.delegates {
+  display: grid;
+  gap: var(--s-3);
+}
+.delegate {
+  display: grid;
+  gap: 0.45rem;
+  padding-left: var(--enc-inset);
+  border-left: 1px solid rgb(var(--names-rgb) / 0.3);
+}
+.delegate[data-status="failed"] {
+  border-left-color: rgb(var(--error-rgb) / 0.34);
+}
+.delegate-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 0.95rem;
+}
+/* A subagent's head leads with its family's mark in the ink of how it
+   ended, as the terminal's delegation rows draw it: completed in bold ok, a
+   failure in bold err, an unfinished run in bold warn, and a run the reader
+   cancelled in the quiet ink at the regular weight. */
+.delegate-mark {
+  font-weight: 700;
+}
+.delegate[data-status="completed"] .delegate-mark {
+  color: var(--ok);
+}
+.delegate[data-status="failed"] .delegate-mark {
+  color: var(--error);
+}
+.delegate[data-status="unfinished"] .delegate-mark {
+  color: var(--warn);
+}
+.delegate[data-status="cancelled"] .delegate-mark {
+  color: var(--muted);
+  font-weight: 400;
+}
+.delegate-name {
+  color: var(--text);
+  font-weight: 600;
+}
+.delegate-status {
+  color: var(--muted);
+}
+.delegate-facts {
+  color: var(--faint);
+  font-size: 0.84rem;
+}
+/* A delegate's task and answer are printed whole, line breaks kept. */
+.delegate-ask {
+  max-width: 78ch;
+  color: var(--prose);
+  font-family: var(--mono);
+  font-size: 0.86rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.delegate-ask strong {
+  color: var(--text);
+}
+.delegate-link {
+  width: max-content;
+  border-bottom: 1px dotted rgb(var(--faint-rgb) / 0.6);
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  text-decoration: none;
+}
+.delegate-link:hover {
+  border-bottom-color: var(--text);
+  color: var(--text);
+}
+
+/* ==========================================================================
+   THE EVIDENCE — folded by default. A transcript is what a reader opens when
+   the summary above raises a question, not what greets them.
+   ========================================================================== */
+details.fold {
+  border-top: 1px solid rgb(var(--rail-rgb) / 0.5);
+}
+details.fold > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.65rem 0;
+  cursor: pointer;
+  list-style: none;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+details.fold > summary::-webkit-details-marker {
+  display: none;
+}
+details.fold > summary::before {
+  flex: 0 0 auto;
+  content: "\25b8";
+  color: var(--structure);
+}
+details.fold[open] > summary::before {
+  content: "\25be";
+}
+details.fold > summary:hover {
+  color: var(--text);
+  background: var(--bg-soft);
+}
+details.fold > summary .n {
+  margin-left: auto;
+  padding-left: 1rem;
+  color: var(--faint);
+  text-align: right;
+}
+details.fold > .fold-body {
+  padding: 0.2rem 0 var(--s-3) 1.1rem;
+}
+.call {
+  display: grid;
+  grid-template-columns: 1.15em minmax(0, auto) minmax(0, 1fr);
+  gap: 0 0.6rem;
+  align-items: baseline;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.88rem;
+  line-height: 1.75;
+}
+/* The terminal's card marks: done in the quiet ink, as a call that went as
+   asked asks nothing, a failure in bold err, a delegated call's subagent mark
+   in bold names ink, an unfinished call in bold warn. A call its successor
+   continued carries none. */
+.call[data-kind="ok"] .call-mark {
+  color: var(--faint);
+}
+.call[data-kind="failed"] .call-mark {
+  color: var(--error);
+  font-weight: 700;
+}
+.call[data-kind="delegated"] .call-mark {
+  color: var(--names);
+  font-weight: 700;
+}
+.call[data-kind="unfinished"] .call-mark {
+  color: var(--warn);
+  font-weight: 700;
+}
+.call-name {
+  color: var(--text);
+  font-weight: 600;
+}
+.call-detail {
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.call-detail b {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+/* What a failed call said. Only failures print their output: a success is
+   summarised by its row, and four hundred tool outputs is what made the old
+   page a 542 KB scroll. */
+pre.out {
+  margin: 0.4rem 0 0.8rem;
+  padding: 0.6rem 0.75rem;
+  max-height: 22rem;
+  overflow: auto;
+  background: var(--bg-soft);
+  border: 1px solid rgb(var(--line-rgb) / 0.34);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre.out .ansi-line {
+  white-space: pre-wrap;
+}
+
+/* ==========================================================================
+   WHAT WAS WITHHELD — the redaction ledger.
+   It states what was removed, how many distinct values, how often, and — the
+   part that matters — what redaction does NOT cover. A page that looks
+   shareable must never imply more safety than the redactor gives.
+   ========================================================================== */
+.withheld-rows {
+  display: grid;
+  gap: 0;
+  max-width: 64rem;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+.withheld-rows .row {
+  grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+  align-items: start;
+}
+.withheld-rows .row dt {
+  padding-top: 0.06rem;
+}
+/* Sharing's account of the hidden characters: a kind with its escapes, how
+   many, and links to where they are. */
+.hidden-rows {
+  display: grid;
+  gap: 0;
+  max-width: 64rem;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+.hidden-rows .row {
+  grid-template-columns: minmax(0, 22rem) 4rem minmax(0, 1fr);
+}
+.hidden-rows .row:first-child {
+  color: var(--faint);
+}
+.hidden-rows .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* A marker is one token, but it is a long one, and a token that overruns its
+   column into the sentence beside it is worse than one that wraps. */
+.mask {
+  display: inline-block;
+  padding: 0.02em 0.34em;
+  background: var(--surface);
+  border: 1px solid rgb(var(--line-rgb) / 0.4);
+  border-radius: var(--radius);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.88em;
+  overflow-wrap: anywhere;
+}
+/* ==========================================================================
+   RESPONSIVE — a terminal row truncates at the wall, it never pushes it.
+   ========================================================================== */
+@media (max-width: 760px), (max-height: 480px) {
+  html {
+    scroll-padding-top: var(--s-3);
+  }
+}
+
+@media (max-width: 760px) {
+  .section-nav {
+    gap: 0 var(--s-3);
+  }
+  .section-nav a {
+    min-height: 44px;
+  }
+  /* The chip, the one fact a reader must act on, gets a row of its own on a
+     narrow page rather than landing wherever the status wraps it. */
+  .band-share {
+    display: block;
+    width: min(var(--column), 100%);
+    margin: 0 auto;
+    padding: 0 var(--gutter) 9px;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+  }
+  .band-status .withheld-chip {
+    display: none;
+  }
+
+  .enc-body {
+    padding-left: 10px;
+  }
+
+  /* Two lines per row, not three: action and count on the first, path on the
+     second. An orphaned count under a wrapped path read as a stray number. */
+  .ledger-head {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .ledger-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 0.6rem;
+    padding: 0.45rem 0;
+  }
+  .ledger-row .ledger-path {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding-top: 0.1rem;
+  }
+  .ledger-row .ledger-count {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .ledger-row .ledger-count::after {
+    content: " \d7";
+    color: var(--rail);
+  }
+
+  .row {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .row dt,
+  .row .k {
+    padding-top: 0.35rem;
+  }
+
+  .withheld-rows .row {
+    grid-template-columns: 1fr;
+  }
+  .delegate {
+    padding-left: 12px;
+  }
+  .call {
+    grid-template-columns: 1.15em minmax(0, 1fr);
+  }
+  .call-detail {
+    grid-column: 2;
+  }
+}
+
+@media (max-width: 1000px) {
+  /* Stack the money and numeric share below the saving and verdict, with
+     what it reduced and how certain it is on a separate row. */
+  .saving-head {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .saving-row,
+  .saving-net {
+    grid-template-columns: 1.3em minmax(0, 1fr) auto;
+    gap: 0 0.6rem;
+    padding: 0.5rem 0;
+  }
+  .saving-row .saving-verdict,
+  .saving-net .saving-verdict {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .saving-row .saving-usd,
+  .saving-net .saving-usd {
+    grid-column: 2;
+    grid-row: 2;
+    text-align: left;
+  }
+  .saving-row .saving-share {
+    grid-column: 3;
+    grid-row: 2;
+    justify-content: flex-end;
+  }
+  .saving-share .gauge {
+    display: none;
+  }
+  .saving-row .saving-events {
+    grid-column: 3;
+    grid-row: 3;
+  }
+  .event-unit {
+    display: inline;
+  }
+  .saving-row .saving-detail,
+  .saving-net .saving-detail {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .saving-net .saving-detail {
+    grid-column: 2 / -1;
+  }
+}
+
+/* ==========================================================================
+   PRINT — the export is a document, and a document gets printed.
+   Ink on paper, the same ranks: the ramp still runs, the arms still rule, the
+   ledger still separates writes from reads by GLYPH and WORD. The paper token
+   table is emitted beside this sheet.
+   ========================================================================== */
+@media print {
+  .section-nav,
+  .skip-link {
+    display: none;
+  }
+  body {
+    font-size: 10.5pt;
+    line-height: 1.45;
+  }
+  .withheld-chip {
+    border-bottom: 0;
+  }
+  .prompt-band,
+  .answer-line,
+  .ledger-head,
+  .saving-head {
+    break-after: avoid;
+  }
+  .delegate,
+  .ledger-row,
+  .saving-row,
+  .saving-net,
+  .row {
+    break-inside: avoid;
+  }
+  .reply-body pre.md-code,
+  .reply-body pre.md-code code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  /* Folded evidence prints folded. A reader who opened a section gets it;
+     nobody gets four hundred tool rows they did not ask for. The footer says
+     where the unabridged transcript lives. */
+  details.fold:not([open]) > .fold-body {
+    display: none;
+  }
+}
+
+/* ==========================================================================
+   FORCED COLOURS — the browser throws the palette away. Everything the page
+   distinguishes has to survive as glyph, word, weight and BORDER: the drawn
+   rules are background-images, and a background-image is the first thing a
+   forced-colour mode discards, so each one keeps a border fallback.
+   ========================================================================== */
+@media (forced-colors: active) {
+  .ledger-row + .ledger-row,
+  .saving-row + .saving-row,
+  .row + .row,
+  details.fold,
+  .ledger-head,
+  .saving-head,
+  .saving-net {
+    border-color: CanvasText;
+  }
+  .delegate {
+    border-left: 1px solid CanvasText;
+  }
+  .mask,
+  code {
+    border-color: CanvasText;
+  }
+}
+
+/* Session reading order and native conversation disclosures. */
+.conversation-intro {
+  max-width: 72ch;
+  margin: var(--s-3) 0 var(--s-4);
+}
+.conversation-turn {
+  border-bottom: 1px solid rgb(var(--line-rgb) / 0.34);
+  overflow-wrap: anywhere;
+}
+/* A turn's label is its whole prompt on one line, ended with an ellipsis only
+   where it meets the page's edge; the open turn shows the prompt as written. */
+.conversation-turn > summary {
+  padding: var(--s-3) 0;
+  cursor: pointer;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 0.9rem;
+  line-height: 1.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conversation-turn > summary:hover {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+.conversation-turn > summary::marker {
+  color: var(--structure);
+}
+.turn-number {
+  font-weight: 600;
+  margin-right: var(--s-2);
+}
+.conversation-turn > h3 {
+  margin: var(--s-4) 0 var(--s-2);
+  color: var(--faint);
+  font-size: var(--t-micro);
+  font-weight: 400;
+  letter-spacing: 0.08em;
+}
+.conversation-turn .reply-body {
+  margin-left: 0;
+}
+/* A TURN'S ROWS, as the terminal paints them: each hangs on its mark, and a
+   copy from the browser carries the words alone. A notice's mark is bold in
+   its kind's ink and its message reads in the body ink; interim text hangs on
+   `»` in the quiet ink; the burst row's `◊` is bold in the names ink. A row's
+   time sits three cells after its text. A skill's Loaded card hangs on its
+   `√` in the quiet ink at the regular weight, as a call that went as asked
+   does. */
+.notice,
+.burst,
+.loaded,
+.turn-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 1ch;
+  margin: var(--s-2) 0;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+.notice-mark,
+.burst-mark {
+  font-weight: 700;
+}
+.loaded-mark {
+  color: var(--faint);
+  font-weight: 400;
+}
+.notice[data-kind="note"] .notice-mark,
+.notice[data-kind="memory"] .notice-mark {
+  color: var(--info);
+}
+.notice[data-kind="success"] .notice-mark {
+  color: var(--ok);
+}
+.notice[data-kind="warning"] .notice-mark {
+  color: var(--warn);
+}
+.notice[data-kind="error"] .notice-mark {
+  color: var(--error);
+}
+.notice-text,
+.burst-word,
+.loaded-word {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+/* A notice of several lines lays each on its own line, as the screen does:
+   a change row's explanation or details under its headline. */
+.notice-text {
+  white-space: pre-line;
+}
+/* A memory note's rows, as the terminal lays them once the note opens, under
+   the note's words: each label in the muted ink with its value beside it, a
+   long value wrapping under itself; a note of several saves names each memory
+   in bold above its rows. */
+.notice-fields {
+  margin: calc(-1 * var(--s-2)) 0 var(--s-2) 2ch;
+  font-family: var(--mono);
+  font-size: 0.9rem;
+}
+.notice-field {
+  display: grid;
+  grid-template-columns: 11ch minmax(0, 1fr);
+  margin: 0;
+}
+.notice-field-label {
+  color: var(--muted);
+}
+.notice-field-value {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.notice-field-name {
+  margin: 0;
+  color: var(--text);
+  font-weight: 700;
+}
+/* A message between sessions hangs on its mark in the ink of how it stands:
+   bold info where one arrived, bold warn while its card waits, bold err where
+   it was not sent, and the quiet ink at the regular weight where it went or
+   was denied. Its state word takes the mark's ink, the other session's name
+   the names ink, and the facts beside the name and the time the quiet ink.
+   Its fields are a memory note's rows. */
+.notice[data-kind="message"] .notice-mark {
+  color: var(--muted);
+  font-weight: 400;
+}
+.notice[data-kind="message"][data-bold] .notice-mark {
+  font-weight: 700;
+}
+.message-state {
+  color: var(--muted);
+}
+.notice[data-ink="info"] .notice-mark,
+.notice[data-ink="info"] .message-state {
+  color: var(--info);
+}
+.notice[data-ink="waiting"] .notice-mark,
+.notice[data-ink="waiting"] .message-state {
+  color: var(--waiting);
+}
+.notice[data-ink="warn"] .notice-mark,
+.notice[data-ink="warn"] .message-state {
+  color: var(--warn);
+}
+.notice[data-ink="error"] .notice-mark,
+.notice[data-ink="error"] .message-state {
+  color: var(--error);
+}
+.message-name {
+  color: var(--names);
+}
+.message-fact {
+  color: var(--faint);
+}
+.burst-mark {
+  color: var(--names);
+}
+.burst-facts,
+.loaded-facts,
+.receipt-facts,
+.turn-facts {
+  color: var(--faint);
+}
+.row-time {
+  margin-left: 2ch;
+  color: var(--faint);
+}
+.interim {
+  display: grid;
+  grid-template-columns: 1ch minmax(0, 1fr);
+  gap: 0 1ch;
+  align-items: baseline;
+  margin: var(--s-2) 0;
+}
+.interim-mark {
+  color: var(--faint);
+}
+/* The receipt a turn ends on: how it ended in its word, then what it took.
+   A step of a request, and a request that only answered, say what it took
+   alone. Each word wears the one colour it wears in both apps: done in the ok
+   green at the regular weight, the request's verdict, waiting in the waiting
+   purple, a stop you asked for in the quiet ink, a turn that stopped short in
+   bold warn and a failure in bold err. */
+.turn-end {
+  color: var(--text);
+  font-weight: 400;
+}
+.turn-end[data-end="completed"] {
+  color: var(--ok);
+}
+.turn-end[data-end="waiting"] {
+  color: var(--waiting);
+}
+.turn-end[data-end="cancelled"] {
+  color: var(--faint);
+}
+.turn-end[data-end="failed"] {
+  color: var(--error);
+  font-weight: 700;
+}
+.turn-end[data-end="incomplete"] {
+  color: var(--warn);
+  font-weight: 700;
+}
+.turn-facts {
+  margin-left: 3ch;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+/* A folded turn's facts take their own line under its label, so a long
+   prompt's ellipsis never clips how the turn ended. */
+.conversation-turn > summary .turn-facts {
+  display: block;
+  margin-left: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conversation-turn .reply-body > :is(h3, h4, h5, h6):first-child {
+  max-width: none;
+  font-size: var(--t-sub);
+}
+.conversation-back {
+  display: inline-block;
+  margin: var(--s-3) 0;
+  color: var(--faint);
+  font-family: var(--mono);
+  font-size: var(--t-micro);
+  text-underline-offset: 0.3em;
+}
+@media print {
+  .conversation-back {
+    display: none;
+  }
+  .conversation-turn > summary {
+    break-after: avoid;
+  }
+}
+</style>
+</head>
+<body class="theme-dark">
+<a class="skip-link" href="#main-content">Skip to session content</a>
+<header class="band">
+  <div class="id-band">
+    <span class="id-arm id-arm-left"><span class="enc-arm" aria-hidden="true">╶──━━</span></span>
+    <span class="id-brand" aria-hidden="true"><svg viewBox="49.56 49.56 195.59 172.47" width="18" height="16"><path d="M245.15,147.35c-46.17-15.39-82.4-51.62-97.79-97.79h0s0,0,0,0c-15.39,46.17-51.62,82.4-97.79,97.79h0c38.15,12.72,69.49,39.66,87.92,74.68v-5.95c0-30.53-19.03-58.05-47.82-68.21-.51-.18-1.02-.36-1.54-.53,27.97-9.32,49.91-31.27,59.24-59.24,9.32,27.97,31.27,49.91,59.24,59.24-.52.17-1.03.35-1.54.53-28.79,10.16-47.82,37.67-47.82,68.21v5.95c18.43-35.02,49.78-61.97,87.92-74.68h0Z" fill="var(--shimmer)"/><path d="M147.35,182.45h0c-5.52-16.57-18.52-29.57-35.09-35.09h0s0,0,0,0c16.57-5.52,29.57-18.52,35.09-35.09h0s0,0,0,0c5.52,16.57,18.52,29.57,35.09,35.09h0s0,0,0,0c-16.57,5.52-29.57,18.52-35.09,35.09h0Z" fill="var(--shimmer)"/></svg></span>
+    <span class="wordmark">tirion</span>
+    <span class="id-arm id-arm-right"><span class="enc-arm" aria-hidden="true">━━──╴</span></span>
+  </div>
+  <p class="band-status"><span>session <b>sess_4e95954111c4c6ca</b></span><span class="sep">·</span><span>claude-opus-5-5</span><span class="sep">·</span><span><span class="mode mode-build">build</span> · completed</span><span class="sep">·</span><span>2026-12-19 00:21</span><span class="sep">·</span><span>tirion 0.5.0.983+a793bae22837</span><a class="withheld-chip" href="#withheld">read before sharing · 0 values withheld · 5 hidden characters shown</a></p>
+  <p class="band-share"><a class="withheld-chip" href="#withheld">read before sharing · 0 values withheld · 5 hidden characters shown</a></p>
+  <nav class="section-nav" aria-label="Session sections">
+    <a href="#session-summary">Task</a>
+    <a href="#conversation">Conversation</a>
+    <a href="#h-touched">Files</a>
+    <a href="#h-cost">Cost</a>
+    <a href="#h-saved">Savings</a>
+    <a href="#withheld">Sharing</a>
+  </nav>
+</header>
+<main id="main-content" tabindex="-1">
+<section class="enclosure turn" id="session-summary" aria-labelledby="h-answer">
+  <div class="enc-rule enc-open"><span class="enc-arm" aria-hidden="true">╶──━━</span><span class="enc-title">Task</span><span class="enc-state">2 turns <span class="sep">·</span> 42m 08s <span class="sep">·</span> on <code>main</code></span></div>
+  <div class="enc-body">
+  <div class="prompt-band">
+    <span class="mark prompt-mark" aria-hidden="true">›</span>
+    <h1 class="ask-text" id="h-answer">Implement the spec in docs/tasks/T11-night-workflow-and-log.md. Follow AGENTS.md. Your shell tool is turned off for this run because its process launcher hangs on this machine. Do not try to run commands. Write the code and its tests with care; a reviewer runs npm run typecheck and npm test and sends you the results. Wire what already exists; do not rewrite any module. The steps call: sweep (crew/coroner/sweep.ts with its DEFAULT_STUCK_AFTER_MS unless CORONER_STUCK_AFTER_MS is set, then writeManifest to morning/), resurrect (queue every manifest entry and drain with crew/resurrector/; then write morning/resurrect-&lt;night&gt;.json in the ResurrectionFacts shape crew/clerk/facts.ts reads, through a small tested pure function that maps DrainSummary to it: moneyProtectedCents is duplicateChargesAvoidedCents, byClass counts the resurrected jobs&#x27; classes), probe (runMatrix from chaos/matrix.ts, rows written to morning/matrix-&lt;night&gt;.json), operate (operate in crew/surgeon/operate.ts), gate (gate in crew/gatekeeper/gate.ts, with a runMatrix that runs the operated job&#x27;s cells), report (writeMorningReport from crew/clerk/report.ts, after gatherFacts).</h1>
+  </div>
+  <details class="fold prompt-fold"><summary>Read the full task <span class="n">424 words</span></summary><div class="fold-body"><p class="prompt-text">Implement the spec in docs/tasks/T11-night-workflow-and-log.md. Follow AGENTS.md. Your shell tool is turned off for this run because its process launcher hangs on this machine. Do not try to run commands. Write the code and its tests with care; a reviewer runs npm run typecheck and npm test and sends you the results. Wire what already exists; do not rewrite any module. The steps call: sweep (crew/coroner/sweep.ts with its DEFAULT_STUCK_AFTER_MS unless CORONER_STUCK_AFTER_MS is set, then writeManifest to morning/), resurrect (queue every manifest entry and drain with crew/resurrector/; then write morning/resurrect-&lt;night&gt;.json in the ResurrectionFacts shape crew/clerk/facts.ts reads, through a small tested pure function that maps DrainSummary to it: moneyProtectedCents is duplicateChargesAvoidedCents, byClass counts the resurrected jobs&#x27; classes), probe (runMatrix from chaos/matrix.ts, rows written to morning/matrix-&lt;night&gt;.json), operate (operate in crew/surgeon/operate.ts), gate (gate in crew/gatekeeper/gate.ts, with a runMatrix that runs the operated job&#x27;s cells), report (writeMorningReport from crew/clerk/report.ts, after gatherFacts).<span class="esc-run" id="hidden-1" data-hidden="control" title="U+000D carriage return"><span class="esc">\u{d}</span></span>
+Job registry, crew/jobs.ts: legacy (red, but not operable: it is replaced by the AFTERLIFE port, not patched), naive-omega (operable; files shop/jobs/durable/fulfil-order.naive.ts and its test), afterlife-omega (the reference, not operable). The Surgeon takes the operable job with the most red cells; with none, operate and gate are recorded as skipped with the reason, and the night goes on.<span class="esc-run" data-hidden="control" title="U+000D carriage return"><span class="esc">\u{d}</span></span>
+Two modes, chosen by AFTERLIFE_LIVE. Keyless (the default): crew/keyless.ts builds the stand-ins: the fake Tirion in crew/surgeon/fake-tirion.ts, the fake SonarQube in crew/gatekeeper/fake-sonar.ts, a file-based fake GitHub for pull requests, and a throwaway clone of the repo under .afterlife/night/&lt;night&gt;/repo with a local bare remote, so a keyless night never touches GitHub, SonarQube Cloud or the real checkout. Live (AFTERLIFE_LIVE=1): the real Tirion profile, gh and SonarQube Cloud, with AFTERLIFE_MERGE defaulting to human, so the crew labels its pull request ready-for-human instead of merging.<span class="esc-run" data-hidden="control" title="U+000D carriage return"><span class="esc">\u{d}</span></span>
+Log: runs/night-shift.log lines are `HH:MM:SS  &lt;role&gt;  &lt;what happened&gt;`; the JSON twin runs/night-shift.jsonl has one object per line with at, night, role, event and the details. crew/clerk/facts.ts reads at, role and event, so keep those names. Log every step&#x27;s start and end, every resume (`picked up again from step N of 6`), and every failure.<span class="esc-run" data-hidden="control" title="U+000D carriage return"><span class="esc">\u{d}</span></span>
+Scheduler: use runDueOmegaDurableTaskSchedules from @future-agi/omega-core (durable-task.d.ts) with an interval schedule for the sweep cycle and a daily one for the full night, and a queue port that refuses a scheduleRunKey it has seen, so a repeated or late trigger runs each night at most once. Give it an injectable clock and a stop signal.<span class="esc-run" data-hidden="control" title="U+000D carriage return"><span class="esc">\u{d}</span></span>
+Tests: the spec&#x27;s kill-between-every-pair-of-steps test uses a child process and SIGKILL; put a crash point between steps with chaos/crashpoints.ts style markers so the test knows where it is. Read docs/omega-notes.md first.</p></div></details>
+  <h2 class="answer-line"><span class="enc-arm" aria-hidden="true">╶──</span>Latest answer</h2>
+  <div class="reply-body">
+<p>I&#x27;ve fixed all four review points, but nothing has been run. The shell was off, so <code>npm run typecheck</code> and <code>npm test</code> are still waiting on your reviewer.</p>
+<ol>
+<li><strong>Type check:</strong> the <code>never[]</code> narrowing in <code>crew/night.test.ts</code> is gone. The test now checks <code>written.length</code> instead of <code>deepEqual(written, [])</code>.</li>
+<li><strong>A keyless night says it was keyless:</strong>
+<ul>
+<li>The night&#x27;s first line, every resume line and the &quot;already finished&quot; line now carry <code>mode</code> (<code>keyless</code> or <code>live</code>). The text reads <code>the night shift begins, keyless: 6 steps</code>.</li>
+<li><code>NightFacts</code> has a new <code>mode</code> field, read from those lines. If any line says keyless, the night counts as keyless.</li>
+<li>A keyless report opens with: &quot;A keyless night: Tirion, SonarQube Cloud and GitHub were local stand-ins (crew/keyless.ts); no real pull request was opened.&quot; Pull requests appear as &quot;Stand-in pull request #1&quot;, and the Discord version says so too.</li>
+<li>Keyless nights now set the fake Tirion&#x27;s cost to <code>&quot;0&quot;</code> unless <code>FAKE_TIRION_COST_MICROS</code> is set. This needed one small change to <code>fake-tirion.ts</code>: it used to treat <code>0</code> as &quot;use the default cost&quot;.</li>
+<li>Bill lines have human labels. The Surgeon&#x27;s line is now &quot;Tirion, the Surgeon on naive-omega&quot;. Other lines get names like &quot;Tirion, the Gatekeeper&quot; or &quot;The Night Clerk: voice&quot;.</li>
+</ul>
+</li>
+<li><strong>Before and after are per job:</strong> the autopsy now reads like this:
+<ul>
+<li><code>naive-omega: red at 2 before (…); 0 on its branch after the fix.</code></li>
+<li><code>legacy: red at 7 (…); not operated, because it is replaced by the AFTERLIFE port, not patched.</code></li>
+<li><code>afterlife-omega: green at 7 crash points.</code></li>
+</ul>
+</li>
+</ol>
+<p>The reason comes from the Surgeon&#x27;s decision about every job in the matrix, which it now writes to the night&#x27;s log. The misleading total &quot;Red after: N&quot; line is gone. Tests cover the Surgeon&#x27;s decisions, reading them back from the log, the per-job facts and the rendered lines.</p>
+<ol>
+<li><strong>One time zone:</strong> I added <code>AFTERLIFE_TZ</code> (an IANA name, default <code>UTC</code>).
+<ul>
+<li><code>runs/night-shift.log</code> prints its <code>HH:MM:SS</code> in that zone; the JSON lines keep ISO UTC.</li>
+<li>The report uses <code>MORNING_REPORT_TZ</code>, else <code>AFTERLIFE_TZ</code>.</li>
+<li>A zone name that isn&#x27;t valid is refused by name before the night starts.</li>
+</ul>
+</li>
+</ol>
+<p>Two other changes you&#x27;ll see:</p>
+<ul>
+<li>The JSON log lines now keep a step&#x27;s whole output (the summary excepted), not just its plain values. That&#x27;s how the Surgeon&#x27;s decisions and cost label reach the Night Clerk.</li>
+<li>The report can now open with a notice line, so the shared document model has a new optional <code>notice</code> field.</li>
+</ul>
+<p><strong>Files changed:</strong></p>
+<ul>
+<li><strong>Code:</strong> <code>crew/night.ts</code>, <code>crew/log.ts</code>, <code>crew/jobs.ts</code>, <code>crew/steps.ts</code>, <code>crew/keyless.ts</code>, <code>crew/run-night.ts</code>, <code>crew/surgeon/fake-tirion.ts</code>, <code>crew/clerk/facts.ts</code>, <code>crew/clerk/time.ts</code>, <code>crew/clerk/report.ts</code> (comments only), <code>crew/clerk/renderers/coroner.ts</code>, <code>crew/clerk/renderers/document.ts</code>, <code>README.md</code></li>
+<li><strong>Tests and fixtures:</strong> <code>crew/night.test.ts</code>, <code>crew/log.test.ts</code>, <code>crew/jobs.test.ts</code>, <code>crew/steps.test.ts</code>, <code>crew/keyless.test.ts</code>, <code>crew/run-night.test.ts</code>, <code>crew/surgeon/fake-tirion.test.ts</code>, <code>crew/clerk/facts.test.ts</code>, <code>crew/clerk/time.test.ts</code>, <code>crew/clerk/testing.ts</code>, <code>crew/clerk/renderers/coroner.test.ts</code>, <code>crew/clerk/fixtures/coroner.snapshot.md</code></li>
+</ul>
+<p><strong>Most likely to need a fix if something fails:</strong> I updated the coroner snapshot by hand, and the new time-zone assertions depend on Node&#x27;s exact clock formatting (e.g. 02:00 UTC is 07:30:00 in Asia/Kolkata).</p>
+  </div>
+  </div>
+  <div class="enc-rule enc-close"><span class="enc-arm" aria-hidden="true">╶──</span><span class="enc-label">the first prompt, and the last answer the session recorded</span></div>
+</section>
+<section class="enclosure" id="conversation" aria-labelledby="h-conversation">
+  <div class="enc-rule enc-open"><span class="enc-arm" aria-hidden="true">╶──━━</span><h2 class="enc-title" id="h-conversation">Conversation</h2><span class="enc-state">2 turns</span></div>
+<div class="enc-body">
+    <p class="enc-lead">2 completed</p>
+<p class="conversation-intro">Open a turn to read its full prompt, steering messages, and replies in recorded order.</p>
+<details class="conversation-turn" id="conversation-turn-1"><summary><span class="turn-number">Turn 1</span> Implement the spec in docs/tasks/T11-night-workflow-and-log.md. Follow AGENTS.md. Your shell tool is turned off for this run because its process launcher hangs on this machine. Do not try to run commands. Write the code and its tests with care; a reviewer runs npm run typecheck and npm test and sends you the results. Wire what already exists; do not rewrite any module. The steps call: sweep (crew/coroner/sweep.ts with its DEFAULT_STUCK_AFTER_MS unless CORONER_STUCK_AFTER_MS is set, then writeManifest to morning/), resurrect (queue every manifest entry and drain with crew/resurrector/; then write morning/resurrect-&lt;night&gt;.json in the ResurrectionFacts shape crew/clerk/facts.ts reads, through a small tested pure function that maps DrainSummary to it: moneyProtectedCents is duplicateChargesAvoidedCents, byClass counts the resurrected jobs&#x27; classes), probe (runMatrix from chaos/matrix.ts, rows written to morning/matrix-&lt;night&gt;.json), operate (operate in crew/surgeon/operate.ts), gate (gate in crew/gatekeeper/gate.ts, with a runMatrix that runs the operated job&#x27;s cells), report (writeMorningReport from crew/clerk/report.ts, after gatherFacts). Job registry, crew/jobs.ts: legacy (red, but not operable: it is replaced by the AFTERLIFE port, not patched), naive-omega (operable; files shop/jobs/durable/fulfil-order.naive.ts and its test), afterlife-omega (the reference, not operable). The Surgeon takes the operable job with the most red cells; with none, operate and gate are recorded as skipped with the reason, and the night goes on. Two modes, chosen by AFTERLIFE_LIVE. Keyless (the default): crew/keyless.ts builds the stand-ins: the fake Tirion in crew/surgeon/fake-tirion.ts, the fake SonarQube in crew/gatekeeper/fake-sonar.ts, a file-based fake GitHub for pull requests, and a throwaway clone of the repo under .afterlife/night/&lt;night&gt;/repo with a local bare remote, so a keyless night never touches GitHub, SonarQube Cloud or the real checkout. Live (AFTERLIFE_LIVE=1): the real Tirion profile, gh and SonarQube Cloud, with AFTERLIFE_MERGE defaulting to human, so the crew labels its pull request ready-for-human instead of merging. Log: runs/night-shift.log lines are `HH:MM:SS &lt;role&gt; &lt;what happened&gt;`; the JSON twin runs/night-shift.jsonl has one object per line with at, night, role, event and the details. crew/clerk/facts.ts reads at, role and event, so keep those names. Log every step&#x27;s start and end, every resume (`picked up again from step N of 6`), and every failure. Scheduler: use runDueOmegaDurableTaskSchedules from @future-agi/omega-core (durable-task.d.ts) with an interval schedule for the sweep cycle and a daily one for the full night, and a queue port that refuses a scheduleRunKey it has seen, so a repeated or late trigger runs each night at most once. Give it an injectable clock and a stop signal. Tests: the spec&#x27;s kill-between-every-pair-of-steps test uses a child process and SIGKILL; put a crash point between steps with chaos/crashpoints.ts style markers so the test knows where it is. Read docs/omega-notes.md first.<span class="turn-facts"><b class="turn-end" data-end="completed">Completed</b> <span class="sep">·</span> 30m 34s <span class="sep">·</span> 4 tool calls failed</span></summary>
+<h3>Your prompt</h3><div class="conversation-prompt reply-body"><p>Implement the spec in docs/tasks/T11-night-workflow-and-log.md. Follow AGENTS.md. Your shell tool is turned off for this run because its process launcher hangs on this machine. Do not try to run commands. Write the code and its tests with care; a reviewer runs npm run typecheck and npm test and sends you the results. Wire what already exists; do not rewrite any module. The steps call: sweep (crew/coroner/sweep.ts with its DEFAULT_STUCK_AFTER_MS unless CORONER_STUCK_AFTER_MS is set, then writeManifest to morning/), resurrect (queue every manifest entry and drain with crew/resurrector/; then write morning/resurrect-&lt;night&gt;.json in the ResurrectionFacts shape crew/clerk/facts.ts reads, through a small tested pure function that maps DrainSummary to it: moneyProtectedCents is duplicateChargesAvoidedCents, byClass counts the resurrected jobs&#x27; classes), probe (runMatrix from chaos/matrix.ts, rows written to morning/matrix-&lt;night&gt;.json), operate (operate in crew/surgeon/operate.ts), gate (gate in crew/gatekeeper/gate.ts, with a runMatrix that runs the operated job&#x27;s cells), report (writeMorningReport from crew/clerk/report.ts, after gatherFacts).<br>
+Job registry, crew/jobs.ts: legacy (red, but not operable: it is replaced by the AFTERLIFE port, not patched), naive-omega (operable; files shop/jobs/durable/fulfil-order.naive.ts and its test), afterlife-omega (the reference, not operable). The Surgeon takes the operable job with the most red cells; with none, operate and gate are recorded as skipped with the reason, and the night goes on.<br>
+Two modes, chosen by AFTERLIFE_LIVE. Keyless (the default): crew/keyless.ts builds the stand-ins: the fake Tirion in crew/surgeon/fake-tirion.ts, the fake SonarQube in crew/gatekeeper/fake-sonar.ts, a file-based fake GitHub for pull requests, and a throwaway clone of the repo under .afterlife/night/&lt;night&gt;/repo with a local bare remote, so a keyless night never touches GitHub, SonarQube Cloud or the real checkout. Live (AFTERLIFE_LIVE=1): the real Tirion profile, gh and SonarQube Cloud, with AFTERLIFE_MERGE defaulting to human, so the crew labels its pull request ready-for-human instead of merging.<br>
+Log: runs/night-shift.log lines are <code>HH:MM:SS  &lt;role&gt;  &lt;what happened&gt;</code>; the JSON twin runs/night-shift.jsonl has one object per line with at, night, role, event and the details. crew/clerk/facts.ts reads at, role and event, so keep those names. Log every step&#x27;s start and end, every resume (<code>picked up again from step N of 6</code>), and every failure.<br>
+Scheduler: use runDueOmegaDurableTaskSchedules from @future-agi/omega-core (durable-task.d.ts) with an interval schedule for the sweep cycle and a daily one for the full night, and a queue port that refuses a scheduleRunKey it has seen, so a repeated or late trigger runs each night at most once. Give it an injectable clock and a stop signal.<br>
+Tests: the spec&#x27;s kill-between-every-pair-of-steps test uses a child process and SIGKILL; put a crash point between steps with chaos/crashpoints.ts style markers so the test knows where it is. Read docs/omega-notes.md first.</p>
+
+</div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>I&#x27;m still reading the existing modules (sweep, drain, facts, matrix) before I write the night workflow; next come the Surgeon, Gatekeeper and the Omega type definitions.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Still mapping the Gatekeeper/Surgeon wiring (git helpers, SonarQube client, existing test fakes) so the keyless stand-ins plug into what exists.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>I&#x27;m reading Omega&#x27;s scheduler implementation to see how <code>nextEpochId</code> is built, since the once-per-night guarantee depends on that key.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Next, the workflow API in <code>workflow.d.ts</code> (defineWorkflow, toolStep, agentStep, the runner and checkpoint events).</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Still reading Omega&#x27;s workflow internals (how templates resolve and what a checkpoint restores) before writing the night workflow.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Done reading the modules I&#x27;m wiring; checking the Surgeon&#x27;s patch fixtures and model defaults, then I&#x27;ll start writing the files.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Reading is done; I&#x27;m writing the modules now, starting with the night-shift log, the crew roles and the job registry.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the agents test, the job registry and its test.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the core: <code>crew/night.ts</code> (the workflow, checkpoints, crash points between steps, resume and the finished-night guard).</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the keyless stand-ins: file-based GitHub, a SonarQube fake that analyses whatever the bare remote holds, and the throwaway clone.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Writing <code>crew/steps.ts</code> next: the real six steps wired to the existing modules (sweep, drain, matrix, operate, gate, report).</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Noted the context-pressure snapshot; I&#x27;ll keep reads tight. Now writing <code>crew/run-night.ts</code> and <code>crew/scheduler.ts</code>.</p>
+</div></div>
+<h3 class="answer-line"><span class="enc-arm" aria-hidden="true">╶──</span>Answer</h3>
+<div class="conversation-reply reply-body"><p>I&#x27;ve written T11: the night workflow, its log, the keyless and live wiring, the scheduler and tests for each. None of it has been run: the shell was off, so <code>npm run typecheck</code>, <code>npm test</code> and a keyless <code>node crew/run-night.ts</code> are all waiting on your reviewer. The riskiest untested bits are listed below.</p>
+<p><strong>What it does</strong></p>
+<ul>
+<li><strong>The night</strong> (<code>crew/night.ts</code>): one Omega workflow, <code>input → sweep → resurrect → probe → operate → gate → report → output</code>. Each step&#x27;s output feeds the next (the manifest path, the matrix path, then the Surgeon&#x27;s whole operation into the gate).</li>
+<li><strong>Checkpoints:</strong> every <code>workflow.checkpointed</code> event is saved from the awaited <code>onEvent</code> to <code>.afterlife/night/&lt;night&gt;/checkpoint.json</code> (temp file, then rename) and appended to <code>checkpoints.jsonl</code>.</li>
+<li><strong>Resume:</strong> a night with a checkpoint resumes and logs <code>picked up again from step N of 6</code>. A finished night leaves <code>finished.json</code> and is not run again.</li>
+<li><strong>Crash points:</strong> with <code>AFTERLIFE_NIGHT_CRASH_AT=after-&lt;step&gt;</code>, the night prints <code>{&quot;nightCrashpoint&quot;:…,&quot;pid&quot;:…}</code> once that step&#x27;s checkpoint is on disk, then waits to be killed.</li>
+<li><strong>Surgeon and Gatekeeper:</strong> when no operable job is red, operate and gate are logged as skipped with the reason and the night goes on.</li>
+<li><strong>Logs</strong> (<code>crew/log.ts</code>): <code>runs/night-shift.log</code> gets <code>HH:MM:SS  &lt;role&gt;  &lt;what happened&gt;</code> lines; <code>runs/night-shift.jsonl</code> gets one object per line with <code>at</code>, <code>night</code>, <code>role</code>, <code>event</code>, <code>message</code> and the details. Both files are append-only. Every step&#x27;s start and end, every resume and every failure is logged.</li>
+<li><strong>Keyless mode</strong> (<code>crew/keyless.ts</code>, the default): a throwaway clone under <code>.afterlife/night/&lt;night&gt;/repo</code> with a local bare remote, the fake Tirion, a file-based fake GitHub, and the fake SonarQube, which passes whatever commit the bare remote holds. Live mode (<code>AFTERLIFE_LIVE=1</code>) uses the real checkout, <code>gh</code> and SonarQube Cloud, with <code>AFTERLIFE_MERGE</code> defaulting to <code>human</code>.</li>
+<li><strong>Gate re-run:</strong> the Gatekeeper&#x27;s matrix re-runs the operated job&#x27;s cells using the code on the Surgeon&#x27;s branch, not the checkout.</li>
+<li><strong>Scheduler</strong> (<code>crew/scheduler.ts</code>): ticks with <code>runDueOmegaDurableTaskSchedules</code>, an interval schedule for the sweep cycle and a daily one for the night. Its queue refuses any <code>scheduleRunKey</code> it has seen, and it takes an injectable clock and a stop signal.</li>
+</ul>
+<p><strong>Tests</strong></p>
+<ul>
+<li>The kill test runs the night as a child process with fake steps and SIGKILLs it at each of the five crash points in turn. It then checks that every step ran exactly once, that data still flowed between steps across the kills, that the log shows the five resume lines, and that a further run reports the night as already finished.</li>
+<li>In-process tests cover a failed step and its resume, skipped steps, log line format and append-only behaviour, and the workflow&#x27;s shape.</li>
+<li>Each real step is tested: sweep and resurrect against a real shop, a one-cell probe, keyless operate and gate end to end (pull request opened and merged on the fake GitHub, real checkout untouched), the report, and the scheduler on a virtual clock (late trigger, repeated trigger, retries).</li>
+</ul>
+<p><strong>Untested risks</strong></p>
+<ul>
+<li><strong>Omega&#x27;s resume API.</strong> I relied on its type definitions and source: <code>{{nodes.&lt;id&gt;.content}}</code> resolving to the step&#x27;s returned object, and resuming from a <code>failed</code> checkpoint re-running that step.</li>
+<li><strong>Cost of a real keyless night.</strong> It runs the full 21-cell matrix and clones the repo, so expect it to take minutes.</li>
+</ul>
+<p><strong>Assumptions</strong></p>
+<ul>
+<li><strong>No <code>agentStep</code>.</strong> The Coroner&#x27;s explanations and the Clerk&#x27;s voice are already written inside the sweep and report modules. A separate agent step would break the six-step count.</li>
+<li><strong>Fixture for <code>naive-omega</code>.</strong> The fake Tirion only had a fixture for <code>legacy</code>, so I added <code>naive-omega.patch.json</code>; its fix makes the naive port run the saga. Its <code>before</code> files point at this checkout&#x27;s own files, so the patch only applies if <code>fulfil-order.naive.ts</code> and its test are committed unchanged.</li>
+<li><strong>Resurrector summary.</strong> Fenced-out jobs count as <code>skipped</code>. If the step is killed after its drain but before writing <code>resurrect-&lt;night&gt;.json</code>, the rerun only counts what that second run did.</li>
+<li><strong>New settings:</strong> <code>NIGHT_AT</code> (default <code>02:00</code> UTC) and <code>SCHEDULER_TICK_MS</code> (default 60 s); a failing scheduled task is retried up to three times. The night reuses <code>MATRIX_JOBS</code> and <code>MATRIX_POINTS</code>.</li>
+<li><strong>No tool journal</strong> (<code>journal: false</code>). A journal would refuse to re-run a step a killed night had started; each step is safe to repeat instead.</li>
+</ul>
+<p><strong>Files</strong> (all new; no existing module was rewritten):</p>
+<ul>
+<li><code>crew/agents.ts</code>, <code>crew/log.ts</code>, <code>crew/jobs.ts</code>, <code>crew/night.ts</code>, <code>crew/steps.ts</code>, <code>crew/keyless.ts</code>, <code>crew/run-night.ts</code>, <code>crew/scheduler.ts</code>, <code>crew/resurrector/summary.ts</code></li>
+<li>A <code>*.test.ts</code> next to each of those nine files.</li>
+<li><code>crew/surgeon/fixtures/naive-omega.patch.json</code>, <code>naive-omega-job.after.txt</code>, <code>naive-omega-test.after.txt</code></li>
+</ul>
+</div>
+<p class="turn-receipt"><b class="turn-end" data-end="completed">Completed</b><span class="receipt-facts">30m 34s <span class="sep">·</span> 101 tool calls</span><span class="row-time" title="2026-12-19 00:51">00:51</span></p>
+<a class="conversation-back" href="#h-conversation">Back to conversation</a></details>
+<details class="conversation-turn" id="conversation-turn-2"><summary><span class="turn-number">Turn 2</span> A reviewer checked your work for docs/tasks/T11-night-workflow-and-log.md. Read the review notes in C:\Users\bilal\Desktop\AfterLife\docs\build-log\T11-night-workflow-and-log.review-1.md and fix every point. Keep AGENTS.md. Your shell tool is turned off for this run because its process launcher hangs on this machine. Do not try to run commands. Write the code and its tests with care; a reviewer runs npm run typecheck and npm test and sends you the results.<span class="turn-facts"><b class="turn-end" data-end="completed">Completed</b> <span class="sep">·</span> 11m 29s</span></summary>
+<h3>Your prompt</h3><div class="conversation-prompt reply-body"><p>A reviewer checked your work for docs/tasks/T11-night-workflow-and-log.md. Read the review notes in C:\Users\bilal\Desktop\AfterLife\docs\build-log\T11-night-workflow-and-log.review-1.md and fix every point. Keep AGENTS.md. Your shell tool is turned off for this run because its process launcher hangs on this machine. Do not try to run commands. Write the code and its tests with care; a reviewer runs npm run typecheck and npm test and sends you the results.</p>
+
+</div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>I&#x27;ve read the review; now checking the clerk&#x27;s fact tests so the new <code>mode</code>, per-job autopsy and bill-label fields don&#x27;t break existing assertions.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Next I&#x27;m reading the report&#x27;s document model and the fake Tirion&#x27;s cost tests, then I&#x27;ll make the changes (mode, per-job autopsy, bill labels, time zone, the typecheck fix).</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the fake Tirion: an explicit <code>FAKE_TIRION_COST_MICROS=0</code> becomes a real zero (it used to fall back to the default cost).</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the time zone: <code>AFTERLIFE_TZ</code> in <code>crew/clerk/time.ts</code>, the report falling back to it, and the log&#x27;s <code>HH:MM:SS</code> formatted in it.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the facts: the night&#x27;s <code>mode</code>, the Surgeon&#x27;s per-job triage, a per-job autopsy and human bill labels in <code>crew/clerk/facts.ts</code>.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the functions: the mode reader, the triage reader, the per-job autopsy and the cost labels.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Updating the fixture facts to match (mode, per-job autopsy, the human bill label).</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the coroner renderer: the keyless opening line, stand-in pull requests, and the per-job autopsy. First a small optional <code>notice</code> on the shared document model.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Updating the snapshot for the per-job autopsy and the human bill label.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the coroner tests: the changed short line, the quiet night&#x27;s per-job autopsy, and new tests for a keyless night and the per-job lines.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the facts tests: human bill labels, plus new tests for the mode, the Surgeon&#x27;s triage and the per-job autopsy.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the crew side. <code>crew/night.ts</code>: the mode on the night&#x27;s lines, the log&#x27;s time zone, and step details kept whole in the JSON twin.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the night tests: the typecheck fix, the details test, and the mode and time zone on the night&#x27;s lines.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Now the job registry&#x27;s triage (what the Surgeon decided about every job, and why) and the steps that log it.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Wiring the mode and <code>AFTERLIFE_TZ</code> into <code>crew/run-night.ts</code>, then its tests.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Checking nothing else builds <code>AutopsyFacts</code> or <code>NightFacts</code> without the new fields.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Code changes are in; checking whether the docs list <code>MORNING_REPORT_TZ</code> anywhere, so <code>AFTERLIFE_TZ</code> gets documented next to it.</p>
+</div></div>
+<div class="interim"><span class="mark interim-mark" aria-hidden="true">»</span><div class="interim-body reply-body"><p>Reviewing the new facts code once for type pitfalls.</p>
+</div></div>
+<h3 class="answer-line"><span class="enc-arm" aria-hidden="true">╶──</span>Answer</h3>
+<div class="conversation-reply reply-body"><p>I&#x27;ve fixed all four review points, but nothing has been run. The shell was off, so <code>npm run typecheck</code> and <code>npm test</code> are still waiting on your reviewer.</p>
+<ol>
+<li><strong>Type check:</strong> the <code>never[]</code> narrowing in <code>crew/night.test.ts</code> is gone. The test now checks <code>written.length</code> instead of <code>deepEqual(written, [])</code>.</li>
+<li><strong>A keyless night says it was keyless:</strong>
+<ul>
+<li>The night&#x27;s first line, every resume line and the &quot;already finished&quot; line now carry <code>mode</code> (<code>keyless</code> or <code>live</code>). The text reads <code>the night shift begins, keyless: 6 steps</code>.</li>
+<li><code>NightFacts</code> has a new <code>mode</code> field, read from those lines. If any line says keyless, the night counts as keyless.</li>
+<li>A keyless report opens with: &quot;A keyless night: Tirion, SonarQube Cloud and GitHub were local stand-ins (crew/keyless.ts); no real pull request was opened.&quot; Pull requests appear as &quot;Stand-in pull request #1&quot;, and the Discord version says so too.</li>
+<li>Keyless nights now set the fake Tirion&#x27;s cost to <code>&quot;0&quot;</code> unless <code>FAKE_TIRION_COST_MICROS</code> is set. This needed one small change to <code>fake-tirion.ts</code>: it used to treat <code>0</code> as &quot;use the default cost&quot;.</li>
+<li>Bill lines have human labels. The Surgeon&#x27;s line is now &quot;Tirion, the Surgeon on naive-omega&quot;. Other lines get names like &quot;Tirion, the Gatekeeper&quot; or &quot;The Night Clerk: voice&quot;.</li>
+</ul>
+</li>
+<li><strong>Before and after are per job:</strong> the autopsy now reads like this:
+<ul>
+<li><code>naive-omega: red at 2 before (…); 0 on its branch after the fix.</code></li>
+<li><code>legacy: red at 7 (…); not operated, because it is replaced by the AFTERLIFE port, not patched.</code></li>
+<li><code>afterlife-omega: green at 7 crash points.</code></li>
+</ul>
+</li>
+</ol>
+<p>The reason comes from the Surgeon&#x27;s decision about every job in the matrix, which it now writes to the night&#x27;s log. The misleading total &quot;Red after: N&quot; line is gone. Tests cover the Surgeon&#x27;s decisions, reading them back from the log, the per-job facts and the rendered lines.</p>
+<ol>
+<li><strong>One time zone:</strong> I added <code>AFTERLIFE_TZ</code> (an IANA name, default <code>UTC</code>).
+<ul>
+<li><code>runs/night-shift.log</code> prints its <code>HH:MM:SS</code> in that zone; the JSON lines keep ISO UTC.</li>
+<li>The report uses <code>MORNING_REPORT_TZ</code>, else <code>AFTERLIFE_TZ</code>.</li>
+<li>A zone name that isn&#x27;t valid is refused by name before the night starts.</li>
+</ul>
+</li>
+</ol>
+<p>Two other changes you&#x27;ll see:</p>
+<ul>
+<li>The JSON log lines now keep a step&#x27;s whole output (the summary excepted), not just its plain values. That&#x27;s how the Surgeon&#x27;s decisions and cost label reach the Night Clerk.</li>
+<li>The report can now open with a notice line, so the shared document model has a new optional <code>notice</code> field.</li>
+</ul>
+<p><strong>Files changed:</strong></p>
+<ul>
+<li><strong>Code:</strong> <code>crew/night.ts</code>, <code>crew/log.ts</code>, <code>crew/jobs.ts</code>, <code>crew/steps.ts</code>, <code>crew/keyless.ts</code>, <code>crew/run-night.ts</code>, <code>crew/surgeon/fake-tirion.ts</code>, <code>crew/clerk/facts.ts</code>, <code>crew/clerk/time.ts</code>, <code>crew/clerk/report.ts</code> (comments only), <code>crew/clerk/renderers/coroner.ts</code>, <code>crew/clerk/renderers/document.ts</code>, <code>README.md</code></li>
+<li><strong>Tests and fixtures:</strong> <code>crew/night.test.ts</code>, <code>crew/log.test.ts</code>, <code>crew/jobs.test.ts</code>, <code>crew/steps.test.ts</code>, <code>crew/keyless.test.ts</code>, <code>crew/run-night.test.ts</code>, <code>crew/surgeon/fake-tirion.test.ts</code>, <code>crew/clerk/facts.test.ts</code>, <code>crew/clerk/time.test.ts</code>, <code>crew/clerk/testing.ts</code>, <code>crew/clerk/renderers/coroner.test.ts</code>, <code>crew/clerk/fixtures/coroner.snapshot.md</code></li>
+</ul>
+<p><strong>Most likely to need a fix if something fails:</strong> I updated the coroner snapshot by hand, and the new time-zone assertions depend on Node&#x27;s exact clock formatting (e.g. 02:00 UTC is 07:30:00 in Asia/Kolkata).</p>
+</div>
+<p class="turn-receipt"><b class="turn-end" data-end="completed">Completed</b><span class="receipt-facts">11m 29s <span class="sep">·</span> 52 tool calls</span><span class="row-time" title="2026-12-19 01:09">01:09</span></p>
+<a class="conversation-back" href="#h-conversation">Back to conversation</a></details>
+</div>
+  <div class="enc-rule enc-close"><span class="enc-arm" aria-hidden="true">╶──</span><span class="enc-label">messages in recorded order</span></div>
+</section>
+<section class="enclosure" aria-labelledby="h-touched">
+  <div class="enc-rule enc-open"><span class="enc-arm" aria-hidden="true">╶──━━</span><h2 class="enc-title" id="h-touched">Files</h2><span class="enc-state">104 recorded paths</span></div>
+  <div class="enc-body">
+    <p class="enc-lead">34 paths written <span class="sep">·</span> 53 read <span class="sep">·</span> 17 searched</p>
+    <div class="enc-head">
+      <p>This ledger lists paths recorded for successful tool calls in the main session. Only the shaped result of each read was sent to the model.</p>
+    </div>
+    <div class="ledger" role="table">
+      <div class="ledger-head" role="row"><span role="columnheader">action</span><span role="columnheader">path</span><span role="columnheader" class="ledger-count">calls</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>facts.ts</span><span class="ledger-count" role="cell">10</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>testing.ts</span><span class="ledger-count" role="cell">5</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>night.test.ts</span><span class="ledger-count" role="cell">5</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/renderers/</span>coroner.ts</span><span class="ledger-count" role="cell">4</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>steps.ts</span><span class="ledger-count" role="cell">4</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>facts.test.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>keyless.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>log.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>night.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>run-night.test.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/fixtures/</span>coroner.snapshot.md</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/renderers/</span>coroner.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/renderers/</span>document.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>report.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>time.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>time.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>jobs.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>jobs.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>keyless.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>log.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>run-night.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>scheduler.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>scheduler.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>steps.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>fake-tirion.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>fake-tirion.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell">README.md</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>agents.test.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>agents.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/resurrector/</span>summary.test.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/resurrector/</span>summary.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/fixtures/</span>naive-omega-job.after.txt</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/fixtures/</span>naive-omega-test.after.txt</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="wrote" role="row"><span class="ledger-verb" role="cell">Wrote</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/fixtures/</span>naive-omega.patch.json</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/dist/</span>framework.d.ts</span><span class="ledger-count" role="cell">5</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell">crew</span><span class="ledger-count" role="cell">4</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/dist/</span>workflow.js</span><span class="ledger-count" role="cell">4</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/gatekeeper/</span>gate.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/dist/</span>durable-task.d.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/dist/</span>types.d.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/dist/</span>workflow.d.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">shop/jobs/durable/</span>fulfil-order.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/coroner/</span>sweep.test.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/gatekeeper/</span>sonar.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell">shop</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">shop/jobs/durable/</span>kit.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">shop/</span>testing.ts</span><span class="ledger-count" role="cell">2</span></div>
+    </div>
+    <details class="fold"><summary>57 further paths, touched once each</summary><div class="fold-body"><div class="ledger" role="table" aria-label="Further paths, with action and call count">
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell">.gitignore</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell">chaos</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>crashpoints.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>harness.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>jobs.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>loop.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>matrix-cli.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>matrix.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>actors.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>numbers.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/renderers/</span>registry.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/renderers/</span>renderer.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/coroner/</span>manifest.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/coroner/</span>sweep.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/gatekeeper/</span>fake-sonar.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/gatekeeper/</span>gate.test.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/gatekeeper/</span>github.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/gatekeeper/</span>wait.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/resurrector/</span>drain.test.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/resurrector/</span>drain.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/resurrector/</span>queue.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>exec.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/fixtures/</span>legacy-job.json</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/fixtures/</span>legacy.patch.json</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>git.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>github.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>operate.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>support.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>task-file.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>tirion.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">docs/</span>ARCHITECTURE.md</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">docs/build-log/</span>T11-night-workflow-and-log.review-1.md</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">docs/</span>omega-notes.md</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">docs/tasks/</span>T11-night-workflow-and-log.md</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell">package.json</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">services/kit/</span>service.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">services/</span>start-all.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">shop/</span>db.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell"><span class="dir">shop/jobs/durable/</span>fulfil-order.naive.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="read" role="row"><span class="ledger-verb" role="cell">Read</span><span class="ledger-path" role="cell">tsconfig.json</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/</span>dist</span><span class="ledger-count" role="cell">4</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>text.ts</span><span class="ledger-count" role="cell">3</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell">.</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>clerk</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">crew/clerk/</span>voice.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/dist/</span>index.d.ts</span><span class="ledger-count" role="cell">2</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>invariants.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">chaos/</span>matrix-report.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">crew/coroner/</span>explain.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">crew/coroner/</span>rules.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">crew/</span>gatekeeper</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">crew/surgeon/</span>operate.test.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">node_modules/@future-agi/omega-core/dist/</span>durable-task.js</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">services/kit/</span>http.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">services/payments/</span>client.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">shop/</span>clock.ts</span><span class="ledger-count" role="cell">1</span></div>
+      <div class="ledger-row" data-act="searched" role="row"><span class="ledger-verb" role="cell">Searched</span><span class="ledger-path" role="cell"><span class="dir">shop/jobs/legacy/</span>retry-stuck.ts</span><span class="ledger-count" role="cell">1</span></div>
+    </div></div></details>
+    <p class="ledger-note">Recorded local reads: 7,065 files scanned, 77.4 MiB, of which 839 matches were returned to the model. <strong>Paths and file contents in this page are not redacted</strong> — the redactor masks credential-shaped values, not source code. See <a href="#withheld">Sharing</a>.</p>
+  </div>
+  <div class="enc-rule enc-close"><span class="enc-arm" aria-hidden="true">╶──</span><span class="enc-label">read on your machine · only the shaped result was sent</span></div>
+</section>
+<section class="enclosure" aria-labelledby="h-cost">
+  <div class="enc-rule enc-open"><span class="enc-arm" aria-hidden="true">╶──━━</span><h2 class="enc-title" id="h-cost">Cost</h2><span class="enc-state">130 priced calls</span></div>
+  <div class="enc-body">
+    <p class="enc-lead">$20.92 spent</p>
+    <div class="receipt">
+      <p class="ratio"><span class="gauge" data-tone="neutral" aria-hidden="true"><b>━━━━━━━━━━━━━━━</b><i>─</i></span><span class="ratio-pct">97%</span><span class="ratio-note">of input tokens were served from cache — 36.48M of 37.45M, billed at the cached rate rather than fresh</span></p>
+      <dl class="rows">
+        <div class="row"><dt>estimated spend</dt><dd class="v"><b>$20.9215</b> <span class="q">· pricing coverage unknown</span></dd></div>
+        <div class="row"><dt>input tokens</dt><dd class="v">37,449,102 <span class="q">· 36,475,683 cached</span></dd></div>
+        <div class="row"><dt>output tokens</dt><dd class="v">297,566 <span class="q">· 169,606 reasoning</span></dd></div>
+      </dl>
+      <p class="enc-heading">Where the 42m 08s went</p>
+      <dl class="rows">
+        <div class="row"><dt>provider, main agent</dt><dd class="v">40m 52s</dd></div>
+        <div class="row"><dt>provider, subagents</dt><dd class="v">0ms</dd></div>
+        <div class="row"><dt>tools</dt><dd class="v">45.5s <span class="q">· knowledge database 1ms · file / search / edit 29.9s · other tools 53ms</span></dd></div>
+        <div class="row"><dt>approval / orchestration</dt><dd class="v">15.5s</dd></div>
+        <div class="row"><dt>perceived silence</dt><dd class="v">39m 22s <span class="q">· 178 stalls — overlaps the rows above, it is not a fifth slice</span></dd></div>
+      </dl>
+    </div>
+  </div>
+  <div class="enc-rule enc-close"><span class="enc-arm" aria-hidden="true">╶──</span><span class="enc-label">provider USD, estimated from published rates at the time of the call</span></div>
+</section>
+<section class="enclosure" aria-labelledby="h-saved">
+  <div class="enc-rule enc-open"><span class="enc-arm" aria-hidden="true">╶──━━</span><h2 class="enc-title" id="h-saved">Savings</h2><span class="enc-state">4 in the total · 3 not in the total</span></div>
+  <div class="enc-body">
+    <p class="enc-lead"><span class="m-ok">$4.465647 saved</span> <span class="sep">·</span> a cut of up to 18%</p>
+    <div class="enc-head">
+      <p>Estimated spend avoided, after the cost of each saving. These savings are not a discount on the bill above, and each row says how certain its figure is.</p>
+    </div>
+    <p class="enc-heading">What saved money</p>
+    <div class="savings" role="table" data-counted="true">
+      <div class="saving-head" role="row"><span aria-hidden="true"></span><span role="columnheader">saving</span><span role="columnheader" class="num">saved</span><span role="columnheader">verdict</span><span role="columnheader">share</span><span role="columnheader" class="num">events</span><span role="columnheader">details</span></div>
+      <div class="saving-row" data-verdict="saved" role="row"><span class="mark saving-mark" aria-hidden="true"></span><span class="saving-name" role="cell">Shorter tool descriptions: built-in tools</span><span class="saving-usd num" role="cell">$3.408132</span><span class="saving-verdict" role="cell">saved</span><span class="saving-share" role="cell"><span class="gauge" data-tone="saving" aria-hidden="true"><b>━━━━━━━━━━━━━</b><i>───</i></span><span class="share-pct">76.3%</span></span><span class="saving-events num" role="cell"><span class="sr-only">events: </span>126<span class="event-unit" aria-hidden="true"> events</span></span><span class="saving-detail" role="cell">model input · calculated · 29.1 MiB saved · 13,112,492 tokens avoided</span></div>
+      <div class="saving-row" data-verdict="saved" role="row"><span class="mark saving-mark" aria-hidden="true"></span><span class="saving-name" role="cell">Large-output previews</span><span class="saving-usd num" role="cell">$1.058553</span><span class="saving-verdict" role="cell">saved</span><span class="saving-share" role="cell"><span class="gauge" data-tone="saving" aria-hidden="true"><b>━━━━</b><i>────────────</i></span><span class="share-pct">23.7%</span></span><span class="saving-events num" role="cell"><span class="sr-only">events: </span>237<span class="event-unit" aria-hidden="true"> events</span></span><span class="saving-detail" role="cell">model input · calculated · 5.9 MiB saved · 3,043,184 tokens avoided</span></div>
+      <div class="saving-row" data-verdict="cost" role="row"><span class="mark saving-mark" aria-hidden="true">∆</span><span class="saving-name" role="cell">Model routing</span><span class="saving-usd num" role="cell">$0.001038</span><span class="saving-verdict" role="cell">cost</span><span class="saving-share" role="cell"><span class="share-pct">—</span></span><span class="saving-events num" role="cell"><span class="sr-only">events: </span>2<span class="event-unit" aria-hidden="true"> events</span></span><span class="saving-detail" role="cell">measured</span></div>
+      <div class="saving-row" data-verdict="unpriced" role="row"><span class="mark saving-mark" aria-hidden="true"></span><span class="saving-name" role="cell">Memory reuse</span><span class="saving-usd num" role="cell">—</span><span class="saving-verdict" role="cell">no dollar value</span><span class="saving-share" role="cell"><span class="share-pct">—</span></span><span class="saving-events num" role="cell"><span class="sr-only">events: </span>2<span class="event-unit" aria-hidden="true"> events</span></span><span class="saving-detail" role="cell">estimated</span></div>
+    </div>
+    <p class="saving-net" data-verdict="saved"><span class="mark saving-mark" aria-hidden="true"></span><span class="saving-name">Session total</span><span class="saving-usd num">$4.465647</span><span class="saving-verdict">saved</span><span class="saving-detail">367 events · 35.0 MiB of model input never sent · one or more savings cost more than they saved</span></p>
+    <p class="ledger-note">Share is each row's part of the $4.466685 saved, before the rows that cost money.</p>
+    <p class="enc-heading">Also saved · standard features, not in the total</p>
+    <div class="savings" role="table" data-counted="false">
+      <div class="saving-head" role="row"><span aria-hidden="true"></span><span role="columnheader">saving</span><span role="columnheader" class="num">saved</span><span role="columnheader">verdict</span><span role="columnheader"></span><span role="columnheader" class="num">events</span><span role="columnheader">details</span></div>
+      <div class="saving-row" data-verdict="unpriced" role="row"><span class="mark saving-mark" aria-hidden="true"></span><span class="saving-name" role="cell">Large-output previews: compressed originals</span><span class="saving-usd num" role="cell">—</span><span class="saving-verdict" role="cell">no dollar value</span><span class="saving-share" role="cell"></span><span class="saving-events num" role="cell"><span class="sr-only">events: </span>2<span class="event-unit" aria-hidden="true"> events</span></span><span class="saving-detail" role="cell">local disk · measured · 56.0 KiB saved</span></div>
+    </div>
+    <p class="enc-heading">Provider cache · the provider&#x27;s discount and its charge for writing the cache, not in the total</p>
+    <div class="savings" role="table" data-counted="false">
+      <div class="saving-head" role="row"><span aria-hidden="true"></span><span role="columnheader">saving</span><span role="columnheader" class="num">saved</span><span role="columnheader">verdict</span><span role="columnheader"></span><span role="columnheader" class="num">events</span><span role="columnheader">details</span></div>
+      <div class="saving-row" data-verdict="saved" role="row"><span class="mark saving-mark" aria-hidden="true"></span><span class="saving-name" role="cell">Prompt caching: cache reads</span><span class="saving-usd num" role="cell">$138.580967</span><span class="saving-verdict" role="cell">saved</span><span class="saving-share" role="cell"></span><span class="saving-events num" role="cell"><span class="sr-only">events: </span>130<span class="event-unit" aria-hidden="true"> events</span></span><span class="saving-detail" role="cell">estimated</span></div>
+      <div class="saving-row" data-verdict="cost" role="row"><span class="mark saving-mark" aria-hidden="true"></span><span class="saving-name" role="cell">Prompt caching: cache writes</span><span class="saving-usd num" role="cell">$3.849568</span><span class="saving-verdict" role="cell">cost</span><span class="saving-share" role="cell"></span><span class="saving-events num" role="cell"><span class="sr-only">events: </span>130<span class="event-unit" aria-hidden="true"> events</span></span><span class="saving-detail" role="cell">estimated</span></div>
+    </div>
+    <details class="fold savings-notes"><summary>How to read these estimates</summary><div class="fold-body">
+    <p class="ledger-note">These estimate what the same work would have cost without each saving; they are not a split of the bill. This page keeps one total per saving rather than a timeline per request; <code>tirion savings</code> breaks them down by model and over time.</p>
+    </div></details>
+  </div>
+  <div class="enc-rule enc-close"><span class="enc-arm" aria-hidden="true">╶──</span><span class="enc-label">$20.92 spent · without these savings, at least $25.39, a cut of up to 18% · some calls may have no price yet</span></div>
+</section>
+<section class="enclosure" id="withheld" aria-labelledby="h-withheld">
+  <div class="enc-rule enc-open"><span class="enc-arm" aria-hidden="true">╶──━━</span><h2 class="enc-title" id="h-withheld">Sharing</h2><span class="enc-state">0 values withheld</span></div>
+  <div class="enc-body">
+    <p class="enc-lead">Nothing credential-shaped was recognized</p>
+    <div class="enc-head">
+      <p>The redactor recognized nothing credential-shaped in this session. That is not the same as there being nothing sensitive here — read on.</p>
+    </div>
+    <div class="caveat">
+      <p class="lead">Redaction is a heuristic, not a guarantee.</p>
+      <p>It recognizes fixed provider credentials, private keys, and values in explicit credential slots or under authoritative credential names. Ambiguous opaque IDs and generic token-shaped fields remain readable by design. It does <strong>not</strong> remove source code, file paths, branch names, command lines, error messages, or anything a person wrote in prose. All of those are printed above in full, because they are what makes the page useful.</p>
+      <p>Read this page before you send it. Treat it as “common secrets masked”, not as “safe to publish”.</p>
+    </div>
+    <p class="enc-heading">Hidden characters</p>
+    <p class="ledger-note">5 invisible characters in this page show as their escapes, the way Tirion's screen shows them, so none can reorder a line or hide text. They are shown, not removed.</p>
+    <div class="hidden-rows" role="table" aria-label="Hidden characters by kind">
+      <div class="row" role="row"><span role="columnheader">kind</span><span role="columnheader" class="num">count</span><span role="columnheader">where</span></div>
+      <div class="row" role="row"><span role="cell">control characters <span class="esc">\u{d}</span></span><span role="cell" class="num">5</span><span role="cell"><a href="#hidden-1">Task</a></span></div>
+    </div>
+    <p class="enc-heading">What a masked value is not</p>
+    <p class="ledger-note">A mask records the <em>length</em> of what it replaced and never the value. Nothing in this file, and nothing in <code>session.json</code>, can be used to recover it.</p>
+  </div>
+  <div class="enc-rule enc-close"><span class="enc-arm" aria-hidden="true">╶──</span><span class="enc-label">redaction complete · no value overflowed the tracker</span></div>
+</section>
+</main>
+<footer class="site-footer">
+  <div class="foot-grid">
+    <div class="foot-id">
+      <p class="mark-line"><span class="enc-arm" aria-hidden="true">╶──━━</span><span class="wordmark">tirion</span></p>
+      <p>Exported 2026-12-19 01:09 by tirion 0.5.0.983+a793bae22837 · 1325 events · session <b>sess_4e95954111c4c6ca</b></p>
+      <p>This file is self-contained: no stylesheet, font, script or image is fetched when you open it.</p>
+    </div>
+    <div class="foot-files">
+      <p><b>this page, on its own</b></p>
+      <p>Nothing was written beside it, so nothing here links out. A full <code>/export</code> writes the session data, the screen transcript and one file per subagent alongside a copy of this page.</p>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

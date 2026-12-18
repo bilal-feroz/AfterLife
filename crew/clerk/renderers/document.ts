@@ -9,7 +9,8 @@ export type Line = { kind: "p" | "li"; text: string; lead?: string };
 
 export type Section = { title: string; lines: Line[] };
 
-export type ReportDocument = { title: string; intro: string; sections: Section[] };
+/** `notice`, when set, opens the report on a line of its own, before the intro. */
+export type ReportDocument = { title: string; notice?: string; intro: string; sections: Section[] };
 
 export function p(text: string, lead?: string): Line {
   return lead === undefined ? { kind: "p", text } : { kind: "p", text, lead };
@@ -43,9 +44,10 @@ function markdownSection(section: Section): string {
   return [`## ${section.title}`, ...blocks].join("\n\n");
 }
 
-/** The document as Markdown: the title, the intro, then each section with its heading. */
+/** The document as Markdown: the title, the notice in bold, the intro, then each section with its heading. */
 export function renderMarkdown(doc: ReportDocument): string {
-  const parts = [`# ${doc.title}`, doc.intro, ...doc.sections.map(markdownSection)];
+  const notice = doc.notice === undefined ? [] : [`**${doc.notice}**`];
+  const parts = [`# ${doc.title}`, ...notice, doc.intro, ...doc.sections.map(markdownSection)];
   return `${parts.join("\n\n")}\n`;
 }
 
@@ -86,6 +88,7 @@ export function renderPage(doc: ReportDocument, css: string): string {
     "<body>",
     "<main>",
     `<h1>${title}</h1>`,
+    ...(doc.notice === undefined ? [] : [`<p class="notice"><strong>${escapeHtml(doc.notice)}</strong></p>`]),
     `<p class="intro">${escapeHtml(doc.intro)}</p>`,
     ...doc.sections.map(htmlSection),
     "</main>",

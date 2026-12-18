@@ -1,0 +1,42 @@
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { getOrder, insertOrder, type NewOrder } from "../../db.ts";
+import { startShopFixture, type ShopFixture } from "../../testing.ts";
+import { fulfilOrderNaive, NAIVE_ACTOR } from "./fulfil-order.naive.ts";
+import { durableDirFor, type DurableJobContext } from "./kit.ts";
+
+const ORDER: NewOrder = {
+  id: "ord_naive_1",
+  customer: "cus_ada",
+  sku: "SKU-LAMP",
+  quantity: 2,
+  amountCents: 9998,
+  address: "12 St James's Square, London",
+};
+
+describe("the naive port, after the fix", () => {
+  let fixture: ShopFixture;
+
+  beforeEach(async () => {
+    fixture = await startShopFixture();
+  });
+
+  afterEach(() => fixture.close());
+
+  function context(): DurableJobContext {
+    return { db: fixture.db, clients: fixture.clients, dir: durableDirFor(fixture.dbPath), crash: { env: {} }, log: () => {} };
+  }
+
+  it("fulfils an order through the saga, and charges it once however often it runs", async () => {
+    insertOrder(fixture.db, ORDER);
+    assert.equal((await fulfilOrderNaive(context(), ORDER.id)).status, "DONE");
+    assert.equal((await fulfilOrderNaive(context(), ORDER.id)).status, "DONE");
+    assert.equal(getOrder(fixture.db, ORDER.id)?.status, "DONE");
+    const charges = await fixture.clients.payments.listCharges({ order_id: ORDER.id });
+    assert.equal(charges.length, 1);
+  });
+
+  it("still names itself in its log lines", () => {
+    assert.equal(NAIVE_ACTOR, "naive-omega");
+  });
+});
