@@ -17,6 +17,7 @@ import {
   gateRecordPath,
   MAX_ROUNDS,
   mergeModeOf,
+  PASSED_REASON,
   resumableSessionName,
   roundTrailerValue,
   stillRedReason,
@@ -27,7 +28,8 @@ import {
   type RunMatrix,
 } from "./gate.ts";
 import { READY_LABEL, type GateGitHub, type PullRequestState } from "./github.ts";
-import type { QualityGateStatus } from "./sonar.ts";
+import { noteComment, renderPassNote } from "./note.ts";
+import type { QualityGateStatus, SonarIssue } from "./sonar.ts";
 
 const NIGHT = "2026-12-18";
 const SESSION = `surgeon-${NIGHT}-legacy`;
@@ -75,6 +77,45 @@ const ISSUES = [
   },
 ];
 
+/** A new MAJOR code smell, as SonarQube Cloud reported on a pull request whose gate passed. */
+const MAJOR_ISSUE = {
+  key: "N1",
+  rule: "typescript:S8786",
+  severity: "MAJOR",
+  impacts: [{ softwareQuality: "MAINTAINABILITY", severity: "MEDIUM" }],
+  component: `${KEY}:crew/gatekeeper/sonar.ts`,
+  line: 370,
+  message: "Simplify this regular expression to reduce its runtime, as it has super-linear performance due to backtracking.",
+};
+
+/** New issues that don't block: MINOR, INFO, and one with only a LOW impact. */
+const MINOR_ISSUES = [
+  {
+    key: "M1",
+    rule: "typescript:S1192",
+    severity: "MINOR",
+    component: `${KEY}:shop/jobs/legacy/fulfil-order.ts`,
+    line: 8,
+    message: "Define a constant instead of duplicating this literal 3 times.",
+  },
+  {
+    key: "M2",
+    rule: "typescript:S1135",
+    severity: "INFO",
+    component: `${KEY}:shop/jobs/legacy/fulfil-order.ts`,
+    line: 2,
+    message: 'Complete the task associated to this "TODO" comment.',
+  },
+  {
+    key: "M3",
+    rule: "typescript:S7764",
+    impacts: [{ softwareQuality: "MAINTAINABILITY", severity: "LOW" }],
+    component: `${KEY}:shop/jobs/legacy/fulfil-order.ts`,
+    line: 20,
+    message: "Prefer `globalThis` over `window`.",
+  },
+];
+
 /** `typescript:S1854` as SonarQube Cloud shows it to anonymous callers: no description. */
 const ANONYMOUS_RULE = {
   key: "typescript:S1854",
@@ -98,6 +139,8 @@ const OLD_HEAD = "0123456789abcdef0123456789abcdef01234567";
 type Scenario = {
   /** The quality gate of the analysed commit. */
   gateFor: (sha: string) => QualityGateStatus;
+  /** The new issues of the analysed commit, as `api/issues/search` returns them. */
+  issuesFor: (sha: string) => readonly Record<string, unknown>[];
   /** Whether SonarQube has analysed the pushed head; if not, it still lists the pull request at an older commit. */
   analysed: boolean;
   /** Whether `api/measures/component` answers. */
@@ -149,23 +192,45 @@ function legacyJob(): SurgeonJob {
   return JSON.parse(readFileSync(join(FIXTURES_DIR, "legacy-job.json"), "utf8")) as SurgeonJob;
 }
 
-/** GitHub kept in memory: one pull request's state and labels, and what was merged or labelled. */
+/**
+ * GitHub kept in memory: a pull request's state, labels and comments, and what
+ * was merged (with the squash commit's body), commented on or labelled. After
+ * `crashOnNextLabel()`, the next label "kills the crew" before it is added.
+ */
 function fakeGitHub(state: PullRequestState = "OPEN", labels: string[] = []) {
   const merges: { pr: number; headSha: string }[] = [];
+  const mergeNotes: string[] = [];
+  const comments: { pr: number; body: string }[] = [];
   const labelled: { pr: number; label: string }[] = [];
   let current = state;
+  let crashOnLabel = false;
   const github: GateGitHub = {
-    view: async () => ({ state: current, labels: [...labels] }),
-    merge: async (pr, headSha) => {
+    view: async (pr) => ({
+      state: current,
+      labels: [...labels],
+      comments: comments.filter((comment) => comment.pr === pr).map((comment) => comment.body),
+    }),
+    merge: async (pr, headSha, body) => {
       merges.push({ pr, headSha });
+      mergeNotes.push(body);
       current = "MERGED";
     },
+    comment: async (pr, body) => {
+      comments.push({ pr, body });
+    },
     addLabel: async (pr, label) => {
+      if (crashOnLabel) {
+        crashOnLabel = false;
+        throw new Error("crew killed right before the label");
+      }
       labelled.push({ pr, label });
       labels.push(label);
     },
   };
-  return { github, merges, labelled };
+  const crashOnNextLabel = (): void => {
+    crashOnLabel = true;
+  };
+  return { github, merges, mergeNotes, comments, labelled, crashOnNextLabel };
 }
 
 /** A crash matrix that answers from a script, one entry per run (the last repeats); an Error entry is thrown. */
@@ -277,7 +342,7 @@ describe("gate", () => {
         return reply({ projectStatus: { status, conditions: CONDITIONS[status] } });
       },
       "api/issues/search": async () => {
-        const issues = scenario.gateFor(await remoteHead()) === "ERROR" ? ISSUES : [];
+        const issues = scenario.issuesFor(await remoteHead());
         return reply({ paging: { pageIndex: 1, pageSize: 100, total: issues.length }, issues, components: [] });
       },
       "api/rules/show": (query: FakeSonarQuery, request: FakeSonarRequest) => {
@@ -299,7 +364,13 @@ describe("gate", () => {
     root = mkdtempSync(join(tmpdir(), "afterlife-gate-"));
     ({ repo, remote } = await seedRepo(root));
     mainSha = (await git(repo, ["rev-parse", "main"])).trim();
-    scenario = { gateFor: () => "OK", analysed: true, measures: true };
+    scenario = {
+      gateFor: () => "OK",
+      // By default the gate fails on new issues: a MAJOR one and a MINOR one.
+      issuesFor: (sha) => (scenario.gateFor(sha) === "ERROR" ? ISSUES : []),
+      analysed: true,
+      measures: true,
+    };
     sonar.requests.length = 0;
     logs = [];
   });
@@ -307,20 +378,21 @@ describe("gate", () => {
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
   it("merges when the quality gate is OK and the crash matrix is green", async () => {
-    const { github, merges } = fakeGitHub();
+    const { github, merges, mergeNotes } = fakeGitHub();
     const { runMatrix, runs } = matrix([[GREEN_ROW]]);
     const result = await gate(input(), options(runMatrix, github));
 
     assert.deepEqual(result, {
       status: "merged",
       round: 1,
-      reason: "quality gate OK and crash matrix green",
+      reason: PASSED_REASON,
       pr: PR,
       branch: BRANCH,
       rounds: 1,
       record: gateRecordPath(repo, NIGHT, PR),
     });
     assert.deepEqual(merges, [{ pr: PR, headSha: mainSha }]);
+    assert.deepEqual(mergeNotes, [renderPassNote({ pr: PR, round: 1, headSha: mainSha, issues: [] })]);
     assert.equal(await remoteHead(), mainSha);
     assert.deepEqual(runs, [{ job: "legacy", branch: BRANCH, worktree: surgeryPaths(repo, NIGHT, "legacy").worktree }]);
     assert.equal(attempts(), 0);
@@ -445,7 +517,7 @@ describe("gate", () => {
     assert.equal(result.rounds, MAX_ROUNDS);
     assert.equal(
       result.reason,
-      "still red after 3 rounds: quality gate ERROR, 1 failing condition, 2 new issues, 0 red crash-matrix cells",
+      "still red after 3 rounds: quality gate ERROR, 1 failing condition, 1 blocking new issue, 0 red crash-matrix cells",
     );
     assert.deepEqual(merges, []);
     assert.deepEqual(labelled, []);
@@ -550,7 +622,7 @@ describe("gate", () => {
     assert.deepEqual(first.findings?.redCells, [RED_ROW]);
     assert.deepEqual(first.findings?.rules, {});
     const prompt = readFileSync(first.fix?.promptFile ?? "", "utf8");
-    assert.match(prompt, /it cannot merge yet: SonarQube Cloud's quality gate passes, and the crash matrix has 1 red cell\./);
+    assert.match(prompt, /, and it cannot merge yet: 1 red crash-matrix cell\. Fix every finding below in this worktree\.$/m);
     assert.match(prompt, /^\| `after-charge-before-ack` \| `charge-at-most-once` \| ord_1 has 2 successful charges \(\$49\.99 extra\) \|$/m);
     assert.match(prompt, /^- Your shell tool is turned off/m);
   });
@@ -563,12 +635,86 @@ describe("gate", () => {
     assert.match(result.reason, /AFTERLIFE_MERGE=human leaves the merge to a person/);
     assert.deepEqual(unlabelled.labelled, [{ pr: PR, label: READY_LABEL }]);
     assert.deepEqual(unlabelled.merges, []);
+    assert.deepEqual(unlabelled.comments, [{ pr: PR, body: noteComment({ pr: PR, round: 1, headSha: mainSha, issues: [] }) }]);
 
     const labelled = fakeGitHub("OPEN", ["Ready-For-Human"]);
     const second = await gate(input(102), options(runMatrix, labelled.github, { AFTERLIFE_MERGE: "human" }));
     assert.equal(second.status, "ready-for-human");
     assert.deepEqual(labelled.labelled, []);
     assert.deepEqual(labelled.merges, []);
+    assert.equal(labelled.comments.length, 1);
+  });
+
+  it("with AFTERLIFE_MERGE=human, a restart after the note was left comments only once", async () => {
+    scenario.issuesFor = () => MINOR_ISSUES;
+    const fake = fakeGitHub();
+    fake.crashOnNextLabel();
+    const { runMatrix, runs } = matrix([[GREEN_ROW]]);
+    const human = { AFTERLIFE_MERGE: "human" };
+    await assert.rejects(gate(input(), options(runMatrix, fake.github, human)), /crew killed right before the label/);
+    assert.equal(fake.comments.length, 1);
+    assert.match(fake.comments[0].body, new RegExp(`^<!-- afterlife-gatekeeper-note ${mainSha} -->$`, "m"));
+    assert.match(fake.comments[0].body, /^SonarQube reports 3 new issues that don't block the merge\./m);
+    assert.equal(readRecord().outcome, undefined);
+
+    const result = await gate(input(), options(runMatrix, fake.github, human));
+    assert.equal(result.status, "ready-for-human");
+    assert.equal(fake.comments.length, 1);
+    assert.deepEqual(fake.labelled, [{ pr: PR, label: READY_LABEL }]);
+    assert.deepEqual(fake.merges, []);
+    assert.equal(events("noted").length, 1);
+    assert.equal(events("note-reused").length, 1);
+    assert.equal(events("findings-reused").length, 1);
+    assert.equal(runs.length, 1);
+  });
+
+  it("on a passing gate, a new MAJOR issue blocks the merge: it sends a fix prompt, then merges the fix", async () => {
+    scenario.issuesFor = (sha) => (sha === mainSha ? [MAJOR_ISSUE] : []);
+    const { github, merges } = fakeGitHub();
+    const { runMatrix, runs } = matrix([[GREEN_ROW]]);
+    const result = await gate(input(), options(runMatrix, github));
+
+    assert.equal(result.status, "merged");
+    assert.equal(result.round, 2);
+    assert.equal(runs.length, 2);
+    assert.equal(attempts(), 1);
+    const head = await branchHead();
+    assert.notEqual(head, mainSha);
+    assert.deepEqual(merges, [{ pr: PR, headSha: head }]);
+    const [first, second] = readRecord().rounds;
+    assert.equal(first.findings?.qualityGate.status, "OK");
+    assert.deepEqual(first.findings?.redCells, []);
+    assert.equal(first.verdict, "red");
+    assert.equal(second.verdict, "green");
+    const prompt = readFileSync(first.fix?.promptFile ?? "", "utf8");
+    assert.match(prompt, /, and it cannot merge yet: 1 blocking new issue \(highest severity MAJOR\)\. Fix every finding below in this worktree\.$/m);
+    assert.match(prompt, /^\| `typescript:S8786` \| MAJOR \| `crew\/gatekeeper\/sonar\.ts:370` \| Simplify this regular expression/m);
+    assert.match(prompt, /^Blocking: 1 of 1\./m);
+    assert.match(prompt, /Rule page: https:\/\/rules\.sonarsource\.com\/typescript\/RSPEC-8786\/$/m);
+  });
+
+  it("merges a passing gate whose new issues are only MINOR, INFO or LOW, and lists them in the merge note", async () => {
+    scenario.issuesFor = () => MINOR_ISSUES;
+    const { github, merges, mergeNotes } = fakeGitHub();
+    const { runMatrix } = matrix([[GREEN_ROW]]);
+    const result = await gate(input(), options(runMatrix, github));
+
+    assert.equal(result.status, "merged");
+    assert.equal(result.round, 1);
+    assert.equal(result.reason, PASSED_REASON);
+    assert.deepEqual(merges, [{ pr: PR, headSha: mainSha }]);
+    assert.equal(attempts(), 0);
+    const record = readRecord();
+    assert.equal(record.rounds[0].verdict, "green");
+    assert.equal(record.rounds[0].findings?.issues.length, 3);
+    assert.equal(mergeNotes.length, 1);
+    const note = mergeNotes[0];
+    assert.doesNotMatch(note, /afterlife-gatekeeper-note/);
+    assert.match(note, /^SonarQube reports 3 new issues that don't block the merge\./m);
+    assert.match(note, /^\| `typescript:S1135` \| INFO \| `shop\/jobs\/legacy\/fulfil-order\.ts:2` \| Complete the task/m);
+    assert.match(note, /^\| `typescript:S1192` \| MINOR \| `shop\/jobs\/legacy\/fulfil-order\.ts:8` \|/m);
+    assert.match(note, /^\| `typescript:S7764` \| LOW \| `shop\/jobs\/legacy\/fulfil-order\.ts:20` \|/m);
+    assert.equal(events("merged")[0].nonBlockingIssues, 3);
   });
 
   it("leaves a merged pull request alone and hands a closed one to a human", async () => {
@@ -645,11 +791,27 @@ describe("gate helpers", () => {
     assert.throws(() => mergeModeOf({ AFTERLIFE_MERGE: "never" }), RangeError);
   });
 
-  it("is green only when the gate is OK and no cell is red", () => {
+  function newIssue(severity: string, impactSeverities: readonly string[] = []): SonarIssue {
+    return {
+      key: `${severity}-${impactSeverities.join("-")}`,
+      rule: "typescript:S1192",
+      severity,
+      impacts: impactSeverities.map((impact) => ({ softwareQuality: "RELIABILITY", severity: impact })),
+      file: "shop/a.ts",
+      line: 1,
+      message: "m",
+    };
+  }
+
+  it("is green only when the gate is OK, no cell is red and no new issue blocks", () => {
     assert.equal(verdictOf(findings("OK")), "green");
     assert.equal(verdictOf(findings("OK", [RED_ROW])), "red");
     assert.equal(verdictOf(findings("ERROR")), "red");
     assert.equal(verdictOf(findings("NONE", [RED_ROW])), "no-verdict");
+    assert.equal(verdictOf({ ...findings("OK"), issues: [newIssue("MAJOR")] }), "red");
+    assert.equal(verdictOf({ ...findings("OK"), issues: [newIssue("MINOR", ["MEDIUM"])] }), "red");
+    assert.equal(verdictOf({ ...findings("OK"), issues: [newIssue("MINOR"), newIssue("INFO", ["LOW"])] }), "green");
+    assert.equal(verdictOf({ ...findings("NONE"), issues: [newIssue("BLOCKER")] }), "no-verdict");
   });
 
   it("names a round's commit and explains what stayed red", () => {
@@ -673,7 +835,9 @@ describe("gate helpers", () => {
       ...findings("ERROR", [RED_ROW, RED_ROW]),
       qualityGate: { status: "ERROR" as const, conditions: [{ metric: "m", status: "ERROR", comparator: "LT", threshold: "1", actual: "0" }] },
     };
-    assert.equal(stillRedReason(red, 3), "still red after 3 rounds: quality gate ERROR, 1 failing condition, 0 new issues, 2 red crash-matrix cells");
+    assert.equal(stillRedReason(red, 3), "still red after 3 rounds: quality gate ERROR, 1 failing condition, 0 blocking new issues, 2 red crash-matrix cells");
+    const blocked = { ...findings("OK"), issues: [newIssue("MAJOR"), newIssue("MINOR"), newIssue("INFO", ["HIGH"])] };
+    assert.equal(stillRedReason(blocked, 3), "still red after 3 rounds: quality gate OK, 0 failing conditions, 2 blocking new issues, 0 red crash-matrix cells");
     assert.ok(gateRecordPath("repo", NIGHT, 7).endsWith(join(".afterlife", "gate", "2026-12-18-7.json")));
   });
 

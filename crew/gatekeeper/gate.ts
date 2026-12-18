@@ -3,8 +3,11 @@
 // Each round of `gate({ night, pr, sessionId, job })`:
 // 1. makes sure the branch is pushed, and waits for SonarQube to analyse its head commit,
 // 2. reads the quality gate and the new issues, and re-runs the crash matrix for the job on the branch,
-// 3. if the gate is OK and the matrix is green: squash-merges the pull request, or, with
-//    `AFTERLIFE_MERGE=human`, labels it `ready-for-human`,
+// 3. if the gate is OK, the matrix is green and no new issue blocks (see `blocking.ts`: the
+//    Gatekeeper is stricter than the gate, and a new MAJOR issue blocks even when the gate
+//    passes): squash-merges the pull request with a note listing the new issues that don't
+//    block, or, with `AFTERLIFE_MERGE=human`, leaves that note as a comment and labels it
+//    `ready-for-human`,
 // 4. if not: writes a fix prompt from the findings, sends it to the same Tirion session the
 //    Surgeon opened, through the Surgeon's profile (`--session-id <name> --resume-existing`),
 //    commits and pushes what Tirion changed, and goes round again,
@@ -13,8 +16,8 @@
 // Every round is saved under `.afterlife/gate/<night>-<pr>.json` after each step, so a crew
 // restarted mid-round continues at that round with what it already found. Effects run at
 // least once, made safe by looking first: the push compares the remote's commit, the fix
-// commit is found again by its `Gatekeeper-Round` trailer, and the pull request's state is
-// read before it is merged or labelled.
+// commit is found again by its `Gatekeeper-Round` trailer, and the pull request's state and
+// comments are read before it is merged, commented on or labelled.
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -38,8 +41,10 @@ import {
   tirionExtraArgs,
   type TirionResult,
 } from "../surgeon/tirion.ts";
+import { blockingIssues } from "./blocking.ts";
 import { plural, renderFixPrompt, type RuleNote } from "./fix-prompt.ts";
-import { ghGate, hasLabel, READY_LABEL, type GateGitHub } from "./github.ts";
+import { ghGate, hasLabel, READY_LABEL, type GateGitHub, type PullRequestView } from "./github.ts";
+import { hasNote, noteComment, renderPassNote, type PassNoteInput } from "./note.ts";
 import {
   compareText,
   createSonarClient,
@@ -54,6 +59,8 @@ import { errorText, waitForAnalysis, waitSettings, type AnalysisWait, type WaitS
 
 /** Rounds before the Gatekeeper hands the pull request to a human. */
 export const MAX_ROUNDS = 3;
+/** Why a green round merges. */
+export const PASSED_REASON = "quality gate OK, crash matrix green and no blocking new issues";
 /** The commit trailer that marks a round's fix commit. */
 export const ROUND_TRAILER = "Gatekeeper-Round";
 /** The measures kept with each round, for the Morning Report. */
@@ -216,11 +223,16 @@ export function mergeModeOf(env: Env): MergeMode {
   return value;
 }
 
+/** Green only when the gate is OK, no crash-matrix cell is red and no new issue blocks. */
 export function verdictOf(findings: RoundFindings): Verdict {
   if (findings.qualityGate.status === "NONE") {
     return "no-verdict";
   }
-  return findings.qualityGate.status === "OK" && findings.redCells.length === 0 ? "green" : "red";
+  const green =
+    findings.qualityGate.status === "OK" &&
+    findings.redCells.length === 0 &&
+    blockingIssues(findings.issues).length === 0;
+  return green ? "green" : "red";
 }
 
 /** The trailer value of one round's fix commit. */
@@ -254,7 +266,7 @@ export function stillRedReason(findings: RoundFindings, rounds: number): string 
   const parts = [
     `quality gate ${findings.qualityGate.status}`,
     plural(failingConditions(findings.qualityGate).length, "failing condition", "failing conditions"),
-    plural(findings.issues.length, "new issue", "new issues"),
+    plural(blockingIssues(findings.issues).length, "blocking new issue", "blocking new issues"),
     plural(findings.redCells.length, "red crash-matrix cell", "red crash-matrix cells"),
   ];
   return `still red after ${rounds} rounds: ${parts.join(", ")}`;
@@ -462,7 +474,9 @@ async function land(ctx: GateContext, round: CheckedRound): Promise<GateOutcome>
   if (view.state === "CLOSED") {
     return { status: "needs-human", round: round.round, reason: "the pull request was closed without merging" };
   }
+  const note: PassNoteInput = { pr: ctx.pr, round: round.round, headSha: round.headSha, issues: round.findings?.issues ?? [] };
   if (ctx.mergeMode === "human") {
+    await ensureNoted(ctx, view, note);
     if (!hasLabel(view.labels, READY_LABEL)) {
       await ctx.github.addLabel(ctx.pr, READY_LABEL);
     }
@@ -470,12 +484,23 @@ async function land(ctx: GateContext, round: CheckedRound): Promise<GateOutcome>
     return {
       status: "ready-for-human",
       round: round.round,
-      reason: `quality gate OK and crash matrix green; AFTERLIFE_MERGE=human leaves the merge to a person (label ${READY_LABEL})`,
+      reason: `${PASSED_REASON}; AFTERLIFE_MERGE=human leaves the merge to a person (label ${READY_LABEL})`,
     };
   }
-  await ctx.github.merge(ctx.pr, round.headSha);
-  ctx.log("merged", { round: round.round, headSha: round.headSha });
-  return { status: "merged", round: round.round, reason: "quality gate OK and crash matrix green" };
+  // The note on the issues that don't block becomes the squash commit's body.
+  await ctx.github.merge(ctx.pr, round.headSha, renderPassNote(note));
+  ctx.log("merged", { round: round.round, headSha: round.headSha, nonBlockingIssues: note.issues.length });
+  return { status: "merged", round: round.round, reason: PASSED_REASON };
+}
+
+/** Comment the note on the pull request, unless a comment for this commit is already there. */
+async function ensureNoted(ctx: GateContext, view: PullRequestView, note: PassNoteInput): Promise<void> {
+  if (hasNote(view.comments, note.headSha)) {
+    ctx.log("note-reused", { round: note.round, headSha: note.headSha });
+    return;
+  }
+  await ctx.github.comment(ctx.pr, noteComment(note));
+  ctx.log("noted", { round: note.round, headSha: note.headSha, nonBlockingIssues: note.issues.length });
 }
 
 function promptPath(ctx: GateContext, round: number): string {
