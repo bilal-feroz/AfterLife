@@ -75,6 +75,14 @@ Settings: `SONAR_HOST` (default `https://sonarcloud.io`), `SONAR_PROJECT_KEY` (d
 
 [`crew/gatekeeper/branch-protection.md`](crew/gatekeeper/branch-protection.md) explains how `main` is protected: the SonarQube check is required, so nothing merges without the quality gate.
 
+## The Night Clerk (T12)
+
+The Morning Report is built in two halves, so its look can change without its facts changing. `crew/clerk/facts.ts` reads only the night's files: the Coroner's manifest (`morning/manifest-<night>.json`), the crash matrix (`morning/matrix-<night>.json`, else `morning/matrix-latest.json`), the Resurrector's summary (`morning/resurrect-<night>.json`), the Gatekeeper's records (`.afterlife/gate/<night>-*.json`) and the night's lines of `runs/night-shift.jsonl`. It turns them into plain-data `NightFacts`. A missing or unreadable file is recorded as such, its section says it doesn't know, and the file is listed under "What went wrong". A renderer in `crew/clerk/renderers/` turns the facts into Markdown, one self-contained HTML page with every fact escaped, and a short version. `MORNING_REPORT_STYLE` picks the renderer (default `coroner`). A new style is one new file and one entry in `registry.ts`. The facts keep ISO times. The renderer shows each one in the zone `MORNING_REPORT_TZ` names (an IANA name such as `Asia/Kolkata`, default `UTC`), with the zone's short name, for example `02:30 IST`. A restart line in the log says which step the night picked up from. The bill shows dollars to the cent, and `under $0.01` for a cost above zero and below a cent.
+
+An optional Omega agent pass (`crew/clerk/voice.ts`) rewrites the Markdown and the short version in the Night Clerk's voice. Its text is used only when every number in it appears in the facts and every heading is still there. Otherwise the renderer's own text is kept, and one JSON log line says why. The HTML page always keeps the renderer's text. Keyless runs use a scripted model that hands the text back unchanged. `OMEGA_LIVE_MODEL` switches to a real model, capped by `CLERK_MAX_MODEL_CALLS` (default 20), and `MORNING_REPORT_VOICE=off` skips the pass.
+
+`writeMorningReport(night, facts, options)` in `crew/clerk/report.ts` writes `morning/<night>.md` and `morning/<night>.html`, each through a temp file and a rename. When `DISCORD_WEBHOOK_URL` is set, it posts the short version to Discord. The post runs at least once, made safe by looking first: `morning/<night>.discord.json` records an accepted post, so writing the report again doesn't post again. The webhook URL is never logged. To write a report from the files in the current directory, run `node crew/clerk/report.ts [--night YYYY-MM-DD]`; the default night is today's UTC date.
+
 ## AI tools used
 
 - **Tirion** (Sonar): the main tool this project is built with.
