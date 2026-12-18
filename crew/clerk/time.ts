@@ -1,5 +1,5 @@
 // How the Morning Report shows a time: hours and minutes in the report's time
-// zone (MORNING_REPORT_TZ, an IANA name, default UTC) with the zone's short
+// zone (MORNING_REPORT_TZ, else AFTERLIFE_TZ, an IANA name, default UTC) with the zone's short
 // name, such as `02:30 IST`. The facts keep ISO times; renderers format them
 // through this module, and the number check reads the same local times, so a
 // time shown in the report's zone is not taken for an invented number.
@@ -7,6 +7,8 @@
 import { nonEmpty, type Env } from "../surgeon/support.ts";
 
 export const TIME_ZONE_ENV = "MORNING_REPORT_TZ";
+/** The crew's one zone for the times people read: the night-shift log's clock, and the report's unless MORNING_REPORT_TZ says otherwise. */
+export const AFTERLIFE_TZ_ENV = "AFTERLIFE_TZ";
 export const DEFAULT_TIME_ZONE = "UTC";
 
 /** Formats the local hour, minute and date, and gives the GMT offset when a zone has no English abbreviation. */
@@ -30,17 +32,23 @@ function isTimeZone(name: string): boolean {
   }
 }
 
-/** `name` when Intl knows it as a time zone, else a RangeError naming MORNING_REPORT_TZ. */
-export function requireTimeZone(name: string): string {
+/** `name` when Intl knows it as a time zone, else a RangeError naming `variable` (default MORNING_REPORT_TZ). */
+export function requireTimeZone(name: string, variable: string = TIME_ZONE_ENV): string {
   if (!isTimeZone(name)) {
-    throw new RangeError(`${TIME_ZONE_ENV} must be an IANA time zone such as Asia/Kolkata, got ${name}`);
+    throw new RangeError(`${variable} must be an IANA time zone such as Asia/Kolkata, got ${name}`);
   }
   return name;
 }
 
-/** The report's time zone: MORNING_REPORT_TZ, else UTC. A zone Intl does not know throws. */
+/** The crew's time zone: AFTERLIFE_TZ, else UTC. A zone Intl does not know throws. */
+export function afterlifeTimeZone(env: Env): string {
+  return requireTimeZone(nonEmpty(env[AFTERLIFE_TZ_ENV]) ?? DEFAULT_TIME_ZONE, AFTERLIFE_TZ_ENV);
+}
+
+/** The report's time zone: MORNING_REPORT_TZ, else AFTERLIFE_TZ, else UTC. A zone Intl does not know throws. */
 export function timeZoneFrom(env: Env): string {
-  return requireTimeZone(nonEmpty(env[TIME_ZONE_ENV]) ?? DEFAULT_TIME_ZONE);
+  const report = nonEmpty(env[TIME_ZONE_ENV]);
+  return report === undefined ? afterlifeTimeZone(env) : requireTimeZone(report);
 }
 
 /** The instant an ISO time names, or undefined for any other text. */

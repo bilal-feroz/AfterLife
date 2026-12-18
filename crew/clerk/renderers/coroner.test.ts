@@ -7,7 +7,7 @@ import { gatherFacts, SOURCES, type NightFacts } from "../facts.ts";
 import { unsupportedNumbers } from "../numbers.ts";
 import { FIXTURE_NIGHT, fixtureFacts, writeFixtureNight } from "../testing.ts";
 import { headingsOf } from "../voice.ts";
-import { CORONER_SECTIONS, coroner } from "./coroner.ts";
+import { CORONER_SECTIONS, coroner, jobAutopsyLine, KEYLESS_NOTICE, KEYLESS_SHORT } from "./coroner.ts";
 
 const fixtures = join(import.meta.dirname, "..", "fixtures");
 
@@ -92,11 +92,71 @@ function quietNight(): NightFacts {
       cells: 1,
       redBefore: [],
       redAfter: null,
+      jobs: [
+        { job: "afterlife-omega", cells: 1, redBefore: 0, redPoints: [], operated: false, redAfter: null, reason: null },
+      ],
       duplicateChargeCents: 0,
       duplicateShipments: 0,
     },
     wentWrong: [],
     bill: { lines: [], totalUsd: 0 },
+  };
+}
+
+const LEGACY_POINTS = [
+  "after-reserve",
+  "after-charge-before-ack",
+  "after-charge",
+  "after-shipment-before-ack",
+  "after-shipment",
+  "after-email",
+  "before-done",
+];
+
+/** A keyless night: legacy red but not operated, naive-omega fixed on a stand-in pull request, Tirion free. */
+function keylessNight(): NightFacts {
+  const naiveRed = ["after-charge-before-ack", "after-shipment-before-ack"];
+  return {
+    ...fixtureFacts(),
+    mode: "keyless",
+    surgery: [
+      {
+        pr: 1,
+        job: "naive-omega",
+        branch: "night/2026-12-18/naive-omega",
+        rounds: 1,
+        status: "merged",
+        reason: "quality gate OK, crash matrix green and no blocking new issues",
+        qualityGate: "OK",
+        rulesFixed: [],
+      },
+    ],
+    autopsy: {
+      file: "matrix-2026-12-18.json",
+      latest: false,
+      cells: 21,
+      redBefore: [
+        ...LEGACY_POINTS.map((point) => ({ job: "legacy", point })),
+        ...naiveRed.map((point) => ({ job: "naive-omega", point })),
+      ],
+      redAfter: [],
+      jobs: [
+        {
+          job: "legacy",
+          cells: 7,
+          redBefore: 7,
+          redPoints: LEGACY_POINTS,
+          operated: false,
+          redAfter: null,
+          reason: "it is replaced by the AFTERLIFE port, not patched",
+        },
+        { job: "naive-omega", cells: 7, redBefore: 2, redPoints: naiveRed, operated: true, redAfter: 0, reason: null },
+        { job: "afterlife-omega", cells: 7, redBefore: 0, redPoints: [], operated: false, redAfter: null, reason: "it is the reference port" },
+      ],
+      duplicateChargeCents: 19996,
+      duplicateShipments: 1,
+    },
+    bill: { lines: [{ what: "Tirion, the Surgeon on naive-omega", usd: 0 }], totalUsd: 0 },
   };
 }
 
@@ -149,7 +209,7 @@ describe("the coroner style", () => {
         "3 orders resurrected, $99.98 protected.",
         "2 orders need you.",
         "Surgery: #12 merged.",
-        "Red cells: 4 before, 0 after.",
+        "Red cells: 4 before; naive-omega 1 before, 0 after on its branch.",
         "8 things went wrong.",
         "Bill: $0.67.",
       ].join("\n"),
@@ -179,6 +239,7 @@ describe("the coroner style", () => {
     assertNoInventedNumbers(fixtureFacts());
     assertNoInventedNumbers(quietNight());
     assertNoInventedNumbers(emptyNight());
+    assertNoInventedNumbers(keylessNight());
     assertNoInventedNumbers(await gatherFacts(FIXTURE_NIGHT, writeFixtureNight(root)));
     assertNoInventedNumbers(await gatherFacts(FIXTURE_NIGHT, writeFixtureNight(join(root, "nothing"), SOURCES)));
     for (const timeZone of ["Asia/Kolkata", "America/New_York", "Asia/Kathmandu"]) {
@@ -318,6 +379,79 @@ describe("the coroner style", () => {
     assert.doesNotMatch(report.markdown, /UTC/);
     assert.equal(coroner.render(facts).markdown, coroner.render(facts, { timeZone: "UTC" }).markdown);
     assert.ok(coroner.render(facts).markdown.includes("The night opened at 23:55 UTC and was pronounced at 06:40 UTC."));
+  });
+
+  it("opens a keyless night's report by saying so, and marks its pull request as a stand-in", () => {
+    const report = coroner.render(keylessNight());
+    assert.ok(
+      report.markdown.startsWith(`# Coroner's report: the night of 2026-12-18\n\n**${KEYLESS_NOTICE}**\n\nFiled by the Night Clerk`),
+      report.markdown,
+    );
+    assert.equal(
+      KEYLESS_NOTICE,
+      "A keyless night: Tirion, SonarQube Cloud and GitHub were local stand-ins (crew/keyless.ts); no real pull request was opened.",
+    );
+    const notice = report.html.indexOf(`<p class="notice"><strong>${KEYLESS_NOTICE}</strong></p>`);
+    assert.ok(notice !== -1 && notice < report.html.indexOf('<p class="intro">'), report.html);
+    assert.ok(
+      section(report.markdown, "Surgery").includes(
+        "- **Stand-in pull request #1**: naive-omega on night/2026-12-18/naive-omega, 1 quality gate round (last gate OK), merged. No SonarQube rule fixed.",
+      ),
+    );
+    const bill = section(report.markdown, "The bill");
+    assert.ok(bill.includes("- **Tirion, the Surgeon on naive-omega**: $0.00"), bill);
+    assert.ok(bill.includes("Total: $0.00."), bill);
+    const short = report.short.split("\n");
+    assert.equal(short[1], KEYLESS_SHORT);
+    assert.ok(short.includes("Surgery: stand-in #1 merged."), report.short);
+
+    for (const mode of [null, "live"] as const) {
+      const plain = coroner.render({ ...keylessNight(), mode });
+      assert.doesNotMatch(plain.markdown, /keyless|stand-in/i);
+      assert.doesNotMatch(plain.html, /class="notice"/);
+      assert.doesNotMatch(plain.short, /keyless|stand-in/i);
+      assert.ok(plain.markdown.includes("- **Pull request #1**: naive-omega"));
+    }
+  });
+
+  it("reports the red cells before and after per job, as only the operated job is re-run on its branch", () => {
+    const report = coroner.render(keylessNight());
+    const autopsy = section(report.markdown, "Autopsy");
+    assert.equal(
+      autopsy,
+      [
+        "## Autopsy",
+        "",
+        "21 cells in the crash matrix; red before: 9.",
+        "",
+        `- **legacy**: red at 7 (${LEGACY_POINTS.join(", ")}); not operated, because it is replaced by the AFTERLIFE port, not patched.`,
+        "- **naive-omega**: red at 2 before (after-charge-before-ack, after-shipment-before-ack); 0 on its branch after the fix.",
+        "- **afterlife-omega**: green at 7 crash points.",
+        "",
+        "Duplicate charges across the matrix: $199.96; duplicate shipments: 1.",
+        "",
+      ].join("\n"),
+    );
+    assert.doesNotMatch(report.markdown, /Red after/);
+    assert.ok(report.short.split("\n").includes("Red cells: 9 before; naive-omega 2 before, 0 after on its branch."), report.short);
+
+    const waiting = { job: "naive-omega", cells: 7, redBefore: 2, redPoints: [], operated: true, redAfter: null, reason: null };
+    assert.deepEqual(jobAutopsyLine(waiting), { kind: "li", lead: "naive-omega", text: ": red at 2 before; not re-run on its branch yet." });
+    assert.deepEqual(jobAutopsyLine({ ...waiting, redAfter: 1, redPoints: ["after-email"] }), {
+      kind: "li",
+      lead: "naive-omega",
+      text: ": red at 2 before (after-email); 1 on its branch after the fix.",
+    });
+    assert.deepEqual(jobAutopsyLine({ ...waiting, operated: false, reason: "another operable job had more red cells." }), {
+      kind: "li",
+      lead: "naive-omega",
+      text: ": red at 2; not operated, because another operable job had more red cells.",
+    });
+    assert.deepEqual(jobAutopsyLine({ ...waiting, redBefore: 0, cells: 1, operated: false }), {
+      kind: "li",
+      lead: "naive-omega",
+      text: ": green at 1 crash point.",
+    });
   });
 
   it("names a needs-human pull request even when its reason was lost", () => {

@@ -233,6 +233,7 @@ export function writeFixtureNight(root: string, omit: readonly SourceName[] = []
 export function fixtureFacts(): NightFacts {
   return {
     night: FIXTURE_NIGHT,
+    mode: null,
     sources: [
       { source: "manifest", path: "morning/manifest-2026-12-18.json", status: "read" },
       { source: "matrix", path: "morning/matrix-2026-12-18.json", status: "read" },
@@ -284,6 +285,35 @@ export function fixtureFacts(): NightFacts {
         { job: "afterlife-omega", point: "after-email" },
       ],
       redAfter: [],
+      jobs: [
+        {
+          job: "legacy",
+          cells: 2,
+          redBefore: 2,
+          redPoints: ["after-charge-before-ack", "after-charge"],
+          operated: false,
+          redAfter: null,
+          reason: null,
+        },
+        {
+          job: "naive-omega",
+          cells: 1,
+          redBefore: 1,
+          redPoints: ["after-shipment-before-ack"],
+          operated: true,
+          redAfter: 0,
+          reason: null,
+        },
+        {
+          job: "afterlife-omega",
+          cells: 2,
+          redBefore: 1,
+          redPoints: ["after-email"],
+          operated: false,
+          redAfter: null,
+          reason: null,
+        },
+      ],
       duplicateChargeCents: 19996,
       duplicateShipments: 1,
     },
@@ -315,7 +345,7 @@ export function fixtureFacts(): NightFacts {
     bill: {
       lines: [
         { what: "Tirion, pull request #12 round 1", usd: 0.4213 },
-        { what: "surgeon tirion-finished", usd: 0.25 },
+        { what: "Tirion, the Surgeon", usd: 0.25 },
       ],
       totalUsd: 0.6713,
     },

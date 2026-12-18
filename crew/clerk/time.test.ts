@@ -1,6 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  AFTERLIFE_TZ_ENV,
+  afterlifeTimeZone,
   DEFAULT_TIME_ZONE,
   TIME_ZONE_ENV,
   clockTime,
@@ -18,6 +20,17 @@ describe("the report's time zone", () => {
     assert.equal(timeZoneFrom({}), "UTC");
     assert.equal(timeZoneFrom({ MORNING_REPORT_TZ: "  " }), "UTC");
     assert.equal(timeZoneFrom({ MORNING_REPORT_TZ: " Asia/Kolkata " }), "Asia/Kolkata");
+  });
+
+  it("falls back to AFTERLIFE_TZ, the crew's one zone, which the night-shift log uses too", () => {
+    assert.equal(AFTERLIFE_TZ_ENV, "AFTERLIFE_TZ");
+    assert.equal(afterlifeTimeZone({}), "UTC");
+    assert.equal(afterlifeTimeZone({ AFTERLIFE_TZ: " Europe/London " }), "Europe/London");
+    assert.equal(timeZoneFrom({ AFTERLIFE_TZ: "Asia/Kolkata" }), "Asia/Kolkata");
+    assert.equal(timeZoneFrom({ AFTERLIFE_TZ: "Asia/Kolkata", MORNING_REPORT_TZ: "America/New_York" }), "America/New_York");
+    assert.equal(timeZoneFrom({ AFTERLIFE_TZ: "Asia/Kolkata", MORNING_REPORT_TZ: " " }), "Asia/Kolkata");
+    assert.throws(() => afterlifeTimeZone({ AFTERLIFE_TZ: "Mars/Olympus_Mons" }), /AFTERLIFE_TZ must be an IANA time zone/);
+    assert.throws(() => timeZoneFrom({ AFTERLIFE_TZ: "Mars/Olympus_Mons" }), /AFTERLIFE_TZ must be an IANA time zone/);
   });
 
   it("refuses a name that is not an IANA time zone", () => {

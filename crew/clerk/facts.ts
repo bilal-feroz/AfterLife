@@ -82,6 +82,26 @@ export const STEP_TOTAL_FIELDS: readonly string[] = ["of", "totalSteps", "total_
 const MENTIONS_STEP = /\bstep\b/i;
 /** The Gatekeeper logs every Tirion run it pays for; its records already bill them. */
 const GATE_TIRION_EVENT = "tirion_finished";
+/** The fields of a log line that name its cost for people, in the order they are read. */
+export const COST_LABEL_FIELDS: readonly string[] = ["costLabel", "cost_label"];
+/** The field of the Surgeon's log line that holds its triage: what it decided about every job of the matrix. */
+export const TRIAGE_FIELD = "triage";
+/** How the bill names the crew, by role (see eventKey). Any other role is named as it is. */
+const CREW_NAMES: Readonly<Record<string, string>> = {
+  coroner: "the Coroner",
+  resurrector: "the Resurrector",
+  chaos_lab: "the Chaos Lab",
+  surgeon: "the Surgeon",
+  gatekeeper: "the Gatekeeper",
+  night_clerk: "the Night Clerk",
+  clerk: "the Night Clerk",
+  night_shift: "the night shift",
+};
+
+/** How a night ran: with local stand-ins for Tirion, SonarQube Cloud and GitHub, or with the real ones. */
+export const NIGHT_MODES = ["keyless", "live"] as const;
+
+export type NightMode = (typeof NIGHT_MODES)[number];
 /** Tirion's outcome when a run finished its work. */
 const TIRION_COMPLETED = "completed";
 
@@ -164,6 +184,24 @@ export type SurgeryFacts = {
 
 export type CellRef = { job: string; point: string };
 
+/** The Surgeon's verdict on one job of the crash matrix, as its log line carries it under `triage`. */
+export type TriageEntry = { job: string; red: number; operated: boolean; reason: string };
+
+/** One job of the crash matrix: how red it was, whether the Surgeon operated, and how its branch fared. */
+export type JobAutopsy = {
+  job: string;
+  cells: number;
+  redBefore: number;
+  /** The crash points it was red at, in the matrix's order. */
+  redPoints: string[];
+  /** Whether the Surgeon operated on it: a pull request in the Gatekeeper's records, or the Surgeon's triage, says so. */
+  operated: boolean;
+  /** Red cells of the Gatekeeper's last judged re-run of its pull request, on its branch; null when none was judged. */
+  redAfter: number | null;
+  /** Why the Surgeon left it alone, as the night's log says; null for a job it operated on, or when the log does not say. */
+  reason: string | null;
+};
+
 export type AutopsyFacts = {
   /** The matrix file read. */
   file: string;
@@ -173,6 +211,11 @@ export type AutopsyFacts = {
   redBefore: CellRef[];
   /** Red cells of the Gatekeeper's last judged re-run of each pull request; null when it re-ran none. */
   redAfter: CellRef[] | null;
+  /**
+   * Each job of the matrix, in the matrix's order. The Gatekeeper re-runs only
+   * an operated job's cells, on its branch, so the after picture is per job.
+   */
+  jobs: JobAutopsy[];
   duplicateChargeCents: number;
   duplicateShipments: number;
 };
@@ -194,6 +237,8 @@ export type Bill = { lines: CostLine[]; totalUsd: number };
 
 export type NightFacts = {
   night: string;
+  /** How the night ran, as its log says; null when the log does not say. */
+  mode: NightMode | null;
   sources: SourceFile[];
   timeOfDeath: TimeOfDeath;
   resurrection: ResurrectionFacts | null;
@@ -669,14 +714,96 @@ function redAfterOf(gates: readonly GateRecord[]): CellRef[] | null {
   return lastJudged.length === 0 ? null : lastJudged.flatMap((round) => round.findings.redCells.map(cellOf));
 }
 
-/** The crash matrix in numbers, with the red cells before and after the Gatekeeper's re-runs. */
-export function autopsyOf(matrix: MatrixFile, gates: readonly GateRecord[]): AutopsyFacts {
+function isNightMode(value: unknown): value is NightMode {
+  return (NIGHT_MODES as readonly unknown[]).includes(value);
+}
+
+/**
+ * How the night ran, as the `mode` of its log lines says: keyless when any line
+ * says keyless, as stand-ins then played a part in it; else live when a line
+ * says so; else null.
+ */
+export function nightModeOf(events: readonly NightEvent[]): NightMode | null {
+  const modes = events.map((event) => event.detail.mode).filter(isNightMode);
+  if (modes.includes("keyless")) {
+    return "keyless";
+  }
+  return modes.includes("live") ? "live" : null;
+}
+
+function isTriageEntry(value: unknown): value is TriageEntry {
+  return (
+    isObject(value) &&
+    typeof value.job === "string" &&
+    isNonNegativeInteger(value.red) &&
+    typeof value.operated === "boolean" &&
+    typeof value.reason === "string"
+  );
+}
+
+/** The Surgeon's last triage in the night's log, by job; empty when no Surgeon's line carries one. */
+export function triageOf(events: readonly NightEvent[]): Map<string, TriageEntry> {
+  const latest = events
+    .filter((event) => eventKey(event.role) === "surgeon")
+    .map((event) => event.detail[TRIAGE_FIELD])
+    .filter((value): value is unknown[] => Array.isArray(value))
+    .at(-1);
+  const entries = (latest ?? []).filter(isTriageEntry).map((entry): [string, TriageEntry] => [entry.job, entry]);
+  return new Map<string, TriageEntry>(entries);
+}
+
+/**
+ * The red cells of the last round the Gatekeeper judged on `job`'s pull
+ * requests (the latest that has one): its re-run on the job's branch. Every
+ * red cell of it counts, as the Gatekeeper counts them. Null when none was judged.
+ */
+function redAfterFor(job: string, gates: readonly GateRecord[]): number | null {
+  const lastJudged = gates
+    .filter((record) => record.job === job)
+    .flatMap((record) => record.rounds.filter(isJudged).slice(-1))
+    .at(-1);
+  return lastJudged === undefined ? null : lastJudged.findings.redCells.filter((cell) => !cell.ok).length;
+}
+
+function jobAutopsy(
+  job: string,
+  rows: readonly MatrixRow[],
+  gates: readonly GateRecord[],
+  triage: ReadonlyMap<string, TriageEntry>,
+): JobAutopsy {
+  const own = rows.filter((row) => row.job === job);
+  const red = own.filter((row) => !row.ok);
+  const operated = gates.some((record) => record.job === job) || triage.get(job)?.operated === true;
+  return {
+    job,
+    cells: own.length,
+    redBefore: red.length,
+    redPoints: red.map((row) => row.point),
+    operated,
+    redAfter: redAfterFor(job, gates),
+    reason: operated ? null : (triage.get(job)?.reason ?? null),
+  };
+}
+
+/** Every job of the matrix, in the order the matrix first names it, before and after. */
+export function jobAutopsies(
+  rows: readonly MatrixRow[],
+  gates: readonly GateRecord[],
+  events: readonly NightEvent[] = [],
+): JobAutopsy[] {
+  const triage = triageOf(events);
+  return [...new Set(rows.map((row) => row.job))].map((job) => jobAutopsy(job, rows, gates, triage));
+}
+
+/** The crash matrix in numbers, with the red cells before and after the Gatekeeper's re-runs, whole and per job. */
+export function autopsyOf(matrix: MatrixFile, gates: readonly GateRecord[], events: readonly NightEvent[] = []): AutopsyFacts {
   return {
     file: matrix.file,
     latest: matrix.latest,
     cells: matrix.rows.length,
     redBefore: matrix.rows.filter((row) => !row.ok).map(cellOf),
     redAfter: redAfterOf(gates),
+    jobs: jobAutopsies(matrix.rows, gates, events),
     duplicateChargeCents: matrix.rows.reduce((sum, row) => sum + row.duplicateChargeCents, 0),
     duplicateShipments: matrix.rows.reduce((sum, row) => sum + row.duplicateShipments, 0),
   };
@@ -820,7 +947,33 @@ function eventCost(event: NightEvent, gatesRead: boolean): CostLine[] {
     return [];
   }
   const billedByGate = gatesRead && eventKey(event.role) === "gatekeeper" && eventKey(event.event) === GATE_TIRION_EVENT;
-  return billedByGate ? [] : [{ what: `${event.role} ${event.event}`, usd: roundUsd(amount) }];
+  return billedByGate ? [] : [{ what: costLabelOf(event), usd: roundUsd(amount) }];
+}
+
+function crewName(role: string): string {
+  const key = eventKey(role);
+  return Object.hasOwn(CREW_NAMES, key) ? CREW_NAMES[key] : role.trim();
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * A cost line's name, for people: the line's own `costLabel` when it carries
+ * one; else `Tirion, the Surgeon` for a Tirion run and `The Night Clerk: voice`
+ * for anything else, with ` on <job>` when the line names its job.
+ */
+export function costLabelOf(event: NightEvent): string {
+  const label = fieldText(event, COST_LABEL_FIELDS);
+  if (label !== undefined) {
+    return label;
+  }
+  const job = fieldText(event, ["job"]);
+  const onJob = job === undefined ? "" : ` on ${job}`;
+  const who = crewName(event.role);
+  const words = eventKey(event.event).split("_");
+  return words.includes("tirion") ? `Tirion, ${who}${onJob}` : capitalized(`${who}: ${words.join(" ")}${onJob}`);
 }
 
 /**
@@ -841,14 +994,16 @@ export function assembleFacts(night: string, inputs: NightInputs): NightFacts {
   const gates = inputs.gate.value;
   const manifest = inputs.manifest.value;
   const matrix = inputs.matrix.value;
+  const events = log?.events ?? [];
   return {
     night,
+    mode: nightModeOf(events),
     sources,
     timeOfDeath: timeOfDeathOf(log),
     resurrection: inputs.resurrection.value,
     purgatory: manifest === null ? null : purgatoryOf(manifest),
     surgery: gates === null ? null : gates.map(surgeryOf),
-    autopsy: matrix === null ? null : autopsyOf(matrix, gates ?? []),
+    autopsy: matrix === null ? null : autopsyOf(matrix, gates ?? [], events),
     wentWrong: [
       ...sourceProblems(sources),
       ...matrixProblems(matrix),
@@ -856,7 +1011,7 @@ export function assembleFacts(night: string, inputs: NightInputs): NightFacts {
       ...gateProblems(gates ?? []),
       ...eventProblems(log),
     ],
-    bill: billOf(gates, log?.events ?? []),
-    events: log?.events ?? [],
+    bill: billOf(gates, events),
+    events,
   };
 }
