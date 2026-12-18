@@ -6,19 +6,23 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CRASH_POINTS } from "../../../chaos/crashpoints.ts";
 import type { LogEntry } from "../../../services/kit/http.ts";
-import { getOrder, insertOrder, listEvents, openShopDb, ORDER_STATUSES, type NewOrder } from "../../db.ts";
+import { getOrder, insertOrder, listEvents, openShopDb, ORDER_STATUSES, takeFence, type NewOrder } from "../../db.ts";
 import {
   DURABLE_DIR_ENV,
   durableDirFor,
   durableJobConfigFromEnv,
   durableOutcomeLogEntry,
+  holdsFence,
   isSettled,
   markFailed,
   ORDER_ID_ENV,
   orderFileName,
+  requireFence,
   requireOrder,
   runOrderFromEnv,
+  StaleFenceError,
   startProcessing,
+  writeStatus,
   type DurableJobContext,
 } from "./kit.ts";
 
@@ -119,6 +123,63 @@ describe("order helpers", () => {
       assert.deepEqual(
         listEvents(db, "ord_1").map((event) => [event.actor, event.event, event.detail]),
         [["tester", "failed", "out of stock"]],
+      );
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("fenced writes", () => {
+  it("lets the holder of the newest fence write, and nobody with an older one", () => {
+    const db = memoryDb();
+    try {
+      insertOrder(db, ORDER);
+      assert.equal(holdsFence(db, "ord_1", undefined), true, "nobody has fenced it yet");
+      const stale = takeFence(db, "ord_1");
+      const fresh = takeFence(db, "ord_1");
+
+      assert.equal(holdsFence(db, "ord_1", fresh), true);
+      assert.equal(holdsFence(db, "ord_1", stale), false);
+      assert.equal(holdsFence(db, "ord_1", undefined), false);
+      requireFence(db, "ord_1", fresh, "charging");
+      assert.throws(
+        () => requireFence(db, "ord_1", stale, "charging"),
+        (error: unknown) =>
+          error instanceof StaleFenceError &&
+          error.orderId === "ord_1" &&
+          error.fence === stale &&
+          error.message === "stale fence 1 on order ord_1: charging refused, because a newer fence was taken",
+      );
+
+      writeStatus(db, "ord_1", "DONE", fresh);
+      assert.equal(getOrder(db, "ord_1")?.status, "DONE");
+      assert.throws(() => writeStatus(db, "ord_1", "FAILED", stale), /stale fence 1 on order ord_1: setting it FAILED/);
+      assert.throws(() => writeStatus(db, "ord_1", "FAILED", undefined), /stale fence 0 on order ord_1/);
+      assert.equal(getOrder(db, "ord_1")?.status, "DONE");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("starts and fails an order under a fence, recording nothing when the write is refused", () => {
+    const db = memoryDb();
+    try {
+      const order = insertOrder(db, ORDER);
+      const fence = takeFence(db, "ord_1");
+      assert.throws(() => startProcessing(db, order, "late"), StaleFenceError);
+      startProcessing(db, order, "tester", fence);
+      assert.equal(getOrder(db, "ord_1")?.status, "PROCESSING");
+
+      assert.throws(() => markFailed(db, "ord_1", "late", "boom"), StaleFenceError);
+      markFailed(db, "ord_1", "tester", "boom", fence);
+      assert.equal(getOrder(db, "ord_1")?.status, "FAILED");
+      assert.deepEqual(
+        listEvents(db, "ord_1").map((event) => [event.actor, event.event]),
+        [
+          ["tester", "started"],
+          ["tester", "failed"],
+        ],
       );
     } finally {
       db.close();
