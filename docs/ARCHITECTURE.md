@@ -42,11 +42,14 @@ The invariant checker reads the shop database and every service's database after
 | Invariant | Meaning |
 | --- | --- |
 | `charge-at-most-once` | No order has more than one successful, unrefunded charge |
+| `ship-at-most-once` | No order has more than one live (not cancelled) shipment |
 | `paid-implies-reserved` | Every charged order has a stock reservation |
 | `shipped-implies-paid` | No shipment without a charge |
 | `email-implies-shipped` | No confirmation email without a shipment |
 | `no-lost-orders` | Every order ends `DONE`, `FAILED` (with compensation) or `QUARANTINED`, never stuck |
-| `stock-conserved` | Reserved plus available stock equals the starting stock |
+| `stock-conserved` | Reserved plus available stock equals the starting stock, and no order holds more stock than it ordered |
+
+The seventh, `ship-at-most-once`, was added after the first full crash matrix. The naive Omega port booked two shipments at `after-shipment-before-ack`, and with only six invariants that cell showed green.
 
 ## The crew
 
