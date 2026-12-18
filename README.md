@@ -39,6 +39,12 @@ Work in progress during the hackathon (Dec 17–23, 2026). This README grows wit
 - **Tirion is the crew's only hands.** The agents have no file-writing tool of their own.
 - **SonarQube is the merge authority.** The quality gate can't be weakened by the crew.
 
+## How it's built
+
+Every module starts as a spec in [`docs/tasks`](docs/tasks), is written by **Tirion** from that spec (run headless by [`scripts/tirion-task.ps1`](scripts/tirion-task.ps1), with [`AGENTS.md`](AGENTS.md) in force), and is checked by **SonarQube Cloud** before it lands. Tirion's receipt for every build session is kept in [`docs/build-log`](docs/build-log).
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the shop, the crash harness and the crew fit together.
+
 ## AI tools used
 
 - **Tirion** (Sonar): the main tool this project is built with.
