@@ -45,6 +45,22 @@ Every module starts as a spec in [`docs/tasks`](docs/tasks), is written by **Tir
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the shop, the crash harness and the crew fit together.
 
+## The Surgeon (T09)
+
+`crew/surgeon/operate.ts` hands a red job to Tirion, headless, as an Omega shell subagent, in its own worktree on the branch `night/<night>/<jobId>`. It then commits the fix, pushes the branch and opens a pull request with `gh` if none exists. Tirion's session is named `surgeon-<night>-<jobId>` and is opened with `--resume-existing`, so a crew killed mid-surgery continues the same conversation. Every step looks before it acts, so a restart never commits twice or opens a second pull request.
+
+Settings: `TIRION_BIN` (default `tirion`; a `.ts` path runs through Node), `TIRION_HOME` (default `~/.tirion`), `TIRION_PASS_ENV` (comma-separated variables passed to Tirion, such as provider keys; on Windows also `SystemRoot,USERPROFILE,APPDATA,LOCALAPPDATA`), `TIRION_TIMEOUT_SECONDS` (default 3600), `TIRION_EXTRA_ARGS` (a JSON array of strings appended to Tirion's arguments, default none), `AFTERLIFE_GIT_REMOTE` (default `origin`), `AFTERLIFE_BASE_BRANCH` (default `main`) and `GH_BIN` (default `gh`). The crew's own state under `.afterlife/`, the task file included, is never committed, whether or not `.gitignore` lists it. The tests use `crew/surgeon/fake-tirion.ts`, which takes the same flags and applies a known patch from `crew/surgeon/fixtures/`.
+
+Where Tirion's shell tool hangs (as it does on some Windows machines), turn it off with `TIRION_EXTRA_ARGS='["--deny-tool","shell"]'`. The task file then tells Tirion that it cannot run commands, and that the Gatekeeper runs `npm test` and the crash matrix after the surgery. A value that is not a JSON array of non-empty strings stops the Surgeon with an error before it does anything.
+
+**Manual check against the real Tirion (not done yet; a person runs it):** on a throwaway base branch with `gh` signed in, run
+
+```sh
+node --input-type=module -e "import { readFileSync } from 'node:fs'; import { operate } from './crew/surgeon/operate.ts'; const job = JSON.parse(readFileSync('crew/surgeon/fixtures/legacy-job.json', 'utf8')); console.log(await operate({ night: '2026-12-18', job, repo: '.' }));"
+```
+
+with `AFTERLIFE_BASE_BRANCH` set to that branch and `TIRION_PASS_ENV` naming your provider variables. It should print `{ branch, prNumber, sessionId, outcome, costUsd }` and open one pull request. Running it again should reuse the same pull request.
+
 ## AI tools used
 
 - **Tirion** (Sonar): the main tool this project is built with.
