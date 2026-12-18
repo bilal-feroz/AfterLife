@@ -44,7 +44,7 @@ if ($FollowUp) {
   $instruction = "Review notes on your work for docs/tasks/$Task.md. Fix every point, keep AGENTS.md, and run npm test and npm run typecheck before you finish. $Prompt"
   $result = Join-Path $logDir ("$Task.review-{0}.json" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 } else {
-  $instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. Run npm test and npm run typecheck before you finish. $Prompt"
+  $instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. Run npm test and npm run typecheck before you finish. If a PowerShell command hangs, stop it and run it through cmd /c instead. $Prompt"
   $result = Join-Path $logDir "$Task.json"
 }
 
