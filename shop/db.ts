@@ -1,6 +1,8 @@
 // The shop's own database: orders and their audit log.
 // Every order write can carry a fencing token, so a late legacy worker cannot
-// overwrite a recovery that took a newer token.
+// overwrite a recovery that took a newer token. A write with no token counts
+// as token 0: it lands only while nobody has fenced the order, so code that
+// knows nothing about fencing, such as the legacy worker, is refused too.
 
 import { DatabaseSync } from "node:sqlite";
 import { now } from "./clock.ts";
@@ -168,8 +170,9 @@ export function listOrdersByStatus(db: DatabaseSync, status: OrderStatus): Order
 }
 
 /**
- * Set an order's status. With a `fence`, the write only lands when the row's
- * fence is not newer than the caller's token. Returns whether a row changed.
+ * Set an order's status. The write only lands when the row's fence is not
+ * newer than the caller's token; with no `fence` the token is 0, so it lands
+ * only while nobody has fenced the order. Returns whether a row changed.
  */
 export function setStatus(
   db: DatabaseSync,
@@ -177,16 +180,9 @@ export function setStatus(
   status: OrderStatus,
   options: SetStatusOptions = {},
 ): boolean {
-  const result =
-    options.fence === undefined
-      ? db
-          .prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?")
-          .run(status, now(), id)
-      : db
-          .prepare(
-            "UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND fence <= ?",
-          )
-          .run(status, now(), id, options.fence);
+  const result = db
+    .prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND fence <= ?")
+    .run(status, now(), id, options.fence ?? 0);
   return Number(result.changes) > 0;
 }
 
@@ -201,6 +197,19 @@ export function takeFence(db: DatabaseSync, id: string): number {
   return Number(row.fence);
 }
 
+/**
+ * Take a new fencing token only while the order is in `status`, in one
+ * statement, so nothing can change the status between the look and the fence.
+ * Returns the token, or undefined when the order is in another status or
+ * does not exist.
+ */
+export function takeFenceWhile(db: DatabaseSync, id: string, status: OrderStatus): number | undefined {
+  const row = db
+    .prepare("UPDATE orders SET fence = fence + 1 WHERE id = ? AND status = ? RETURNING fence")
+    .get(id, status) as Row | undefined;
+  return row === undefined ? undefined : Number(row.fence);
+}
+
 /** Append to the audit log. Returns the new event's id. */
 export function recordEvent(db: DatabaseSync, event: NewOrderEvent): number {
   const result = db
@@ -209,6 +218,14 @@ export function recordEvent(db: DatabaseSync, event: NewOrderEvent): number {
     )
     .run(event.orderId, now(), event.actor, event.event, event.detail ?? null);
   return Number(result.lastInsertRowid);
+}
+
+/** Every order's audit events `actor` recorded as `event` at or after `since` (an ISO time), in the order written. */
+export function listEventsSince(db: DatabaseSync, actor: string, event: string, since: string): OrderEvent[] {
+  const rows = db
+    .prepare("SELECT * FROM order_events WHERE actor = ? AND event = ? AND at >= ? ORDER BY id")
+    .all(actor, event, since) as Row[];
+  return rows.map(toOrderEvent);
 }
 
 /** An order's audit log, in the order it was written. */
