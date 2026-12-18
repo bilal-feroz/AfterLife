@@ -1,0 +1,716 @@
+import { afterEach, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import type { LogEntry } from "../services/kit/http.ts";
+import { DEFAULT_SEARCH_LAG_MS } from "../services/payments/server.ts";
+import type { ServiceUrls } from "../services/start-all.ts";
+import { getOrder, listOrdersByStatus } from "../shop/db.ts";
+import { placeOrders } from "../shop/orders.ts";
+import { startShopFixture, type ShopFixture } from "../shop/testing.ts";
+import { DEFAULT_SHOP_DB, workerConfigFromEnv } from "../shop/worker.ts";
+import { CRASH_POINT_ENV, CRASH_POINTS, isCrashPlan, planHash, type CrashPointName } from "./crashpoints.ts";
+import type { CrashPointKill, CrashPointRun } from "./harness.ts";
+import { LEGACY_WORKER_SCRIPT } from "./jobs.ts";
+import { virtualClock, type LoopClock } from "./loop.ts";
+import {
+  causeOutage,
+  DEFAULT_DISRUPTION_MS,
+  DEFAULT_OUTAGE_EVERY_MS,
+  DEFAULT_OUTAGE_SEARCH_LAG_MS,
+  DEFAULT_OUTAGE_SEED,
+  DEFAULT_REACH_TIMEOUT_MS,
+  disruptionRequest,
+  jitteredWait,
+  OUTAGE_JOB_ID,
+  OUTAGE_NAME,
+  outageConfigFromEnv,
+  outageSeed,
+  pickDisruption,
+  planOutage,
+  runOutages,
+  runOutagesFromEnv,
+  VICTIM_POLL_MS,
+  victimCommand,
+  type Disruption,
+  type OutageOptions,
+  type OutagePlan,
+  type OutageResult,
+  type OutageSettings,
+} from "./outage.ts";
+import { runTraffic } from "./traffic.ts";
+
+const OUTAGE_SCRIPT = fileURLToPath(new URL("./outage.ts", import.meta.url));
+
+const URLS: ServiceUrls = {
+  payments: "http://127.0.0.1:5100",
+  inventory: "http://127.0.0.1:5101",
+  shipping: "http://127.0.0.1:5102",
+  mail: "http://127.0.0.1:5103",
+};
+
+const SETTINGS: OutageSettings = {
+  seed: 7,
+  everyMs: 45 * 60 * 1000,
+  disruptionMs: 10 * 60 * 1000,
+  searchLagMs: 20 * 60 * 1000,
+};
+
+const KILLED: CrashPointKill = { killed: true, exit: { code: null, signal: "SIGKILL" }, pid: 4242, stderr: "" };
+
+type FakeCrash = { calls: CrashPointRun[]; crash: (run: CrashPointRun) => Promise<CrashPointKill> };
+
+/** Stands in for the harness: records each run and answers with `result`, or throws it. */
+function fakeCrash(result: CrashPointKill | Error = KILLED): FakeCrash {
+  const calls: CrashPointRun[] = [];
+  return {
+    calls,
+    crash: async (run) => {
+      calls.push(run);
+      if (result instanceof Error) {
+        throw result;
+      }
+      return result;
+    },
+  };
+}
+
+function outageWith(disruption: Disruption, point: CrashPointName = "after-charge"): OutagePlan {
+  return { index: 3, waitMs: 1000, crash: { jobId: OUTAGE_JOB_ID, point, seed: 99 }, disruption };
+}
+
+/** A virtual clock that runs `during` at the start of every wait. */
+function clockWith(during: (ms: number) => Promise<void>): LoopClock {
+  const inner = virtualClock();
+  return {
+    now: inner.now,
+    sleep: async (ms, signal) => {
+      await during(ms);
+      return inner.sleep(ms, signal);
+    },
+  };
+}
+
+function events(logs: readonly LogEntry[]): unknown[] {
+  return logs.map((entry) => entry.event);
+}
+
+function parseLine(line: string): LogEntry {
+  try {
+    return JSON.parse(line) as LogEntry;
+  } catch {
+    return { raw: line };
+  }
+}
+
+/** Run `script` until it logs a line `done` accepts, then SIGKILL it. Resolves with every line it logged. */
+function runScriptUntil(
+  script: string,
+  env: NodeJS.ProcessEnv,
+  done: (entry: LogEntry) => boolean,
+): Promise<{ lines: LogEntry[]; stderr: string }> {
+  const child = spawn(process.execPath, [script], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  const lines: LogEntry[] = [];
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+    const entry = parseLine(line);
+    lines.push(entry);
+    if (done(entry)) {
+      child.kill("SIGKILL");
+    }
+  });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+  return new Promise((resolveRun, rejectRun) => {
+    child.once("error", rejectRun);
+    child.once("close", () => {
+      clearTimeout(timer);
+      resolveRun({ lines, stderr });
+    });
+  });
+}
+
+describe("outage settings", () => {
+  it("defaults to an outage every 45 minutes against the local shop", () => {
+    assert.deepEqual(outageConfigFromEnv({}), {
+      services: {
+        payments: "http://127.0.0.1:4100",
+        inventory: "http://127.0.0.1:4101",
+        shipping: "http://127.0.0.1:4102",
+        mail: "http://127.0.0.1:4103",
+      },
+      dbPath: DEFAULT_SHOP_DB,
+      tagCharges: true,
+      normalSearchLagMs: DEFAULT_SEARCH_LAG_MS,
+      reachTimeoutMs: DEFAULT_REACH_TIMEOUT_MS,
+      settings: {
+        seed: DEFAULT_OUTAGE_SEED,
+        everyMs: DEFAULT_OUTAGE_EVERY_MS,
+        disruptionMs: DEFAULT_DISRUPTION_MS,
+        searchLagMs: DEFAULT_OUTAGE_SEARCH_LAG_MS,
+      },
+    });
+    assert.equal(DEFAULT_OUTAGE_EVERY_MS, 45 * 60 * 1000);
+  });
+
+  it("reads every setting from the environment", () => {
+    const env = {
+      SHOP_DB: "/night/shop.db",
+      PAYMENTS_URL: URLS.payments,
+      INVENTORY_URL: URLS.inventory,
+      SHIPPING_URL: URLS.shipping,
+      MAIL_URL: URLS.mail,
+      LEGACY_TAG_CHARGES: "no",
+      PAYMENTS_SEARCH_LAG_MS: "500",
+      OUTAGE_REACH_TIMEOUT_MS: "9000",
+      OUTAGE_SEED: "42",
+      OUTAGE_EVERY_MS: "60000",
+      OUTAGE_DISRUPTION_MS: "0",
+      OUTAGE_SEARCH_LAG_MS: "7000",
+    };
+    assert.deepEqual(outageConfigFromEnv(env), {
+      services: URLS,
+      dbPath: "/night/shop.db",
+      tagCharges: false,
+      normalSearchLagMs: 500,
+      reachTimeoutMs: 9000,
+      settings: { seed: 42, everyMs: 60_000, disruptionMs: 0, searchLagMs: 7000 },
+    });
+  });
+
+  it("refuses settings that make no sense", () => {
+    assert.throws(() => outageConfigFromEnv({ OUTAGE_EVERY_MS: "0" }), /OUTAGE_EVERY_MS must be a positive integer, got 0/);
+    assert.throws(
+      () => outageConfigFromEnv({ OUTAGE_REACH_TIMEOUT_MS: "0" }),
+      /OUTAGE_REACH_TIMEOUT_MS must be a positive integer, got 0/,
+    );
+    assert.throws(() => outageConfigFromEnv({ OUTAGE_SEED: "-1" }), RangeError);
+    assert.throws(() => outageConfigFromEnv({ OUTAGE_SEARCH_LAG_MS: "1.5" }), RangeError);
+    assert.throws(() => outageConfigFromEnv({ LEGACY_TAG_CHARGES: "maybe" }), RangeError);
+  });
+});
+
+describe("outage plans", () => {
+  it("derives a fixed 32-bit seed per outage from the night's seed", () => {
+    const seed = outageSeed(7, 0);
+    assert.equal(outageSeed(7, 0), seed);
+    assert.notEqual(outageSeed(7, 1), seed);
+    assert.notEqual(outageSeed(8, 0), seed);
+    assert.ok(Number.isSafeInteger(seed) && seed >= 0 && seed < 2 ** 32, String(seed));
+  });
+
+  it("jitters the wait by up to a quarter either way", () => {
+    assert.equal(jitteredWait(1000, 0), 750);
+    assert.equal(jitteredWait(1000, 0.5), 1000);
+    assert.equal(jitteredWait(1000, 0.999_999), 1250);
+  });
+
+  it("sometimes takes payments down, sometimes adds search lag, otherwise nothing more", () => {
+    const down = { kind: "payments-down", durationMs: SETTINGS.disruptionMs };
+    const lag = { kind: "search-lag", durationMs: SETTINGS.disruptionMs, searchLagMs: SETTINGS.searchLagMs };
+    assert.deepEqual(pickDisruption(0, SETTINGS), down);
+    assert.deepEqual(pickDisruption(0.249, SETTINGS), down);
+    assert.deepEqual(pickDisruption(0.25, SETTINGS), lag);
+    assert.deepEqual(pickDisruption(0.499, SETTINGS), lag);
+    assert.deepEqual(pickDisruption(0.5, SETTINGS), { kind: "none" });
+    assert.deepEqual(pickDisruption(0.99, SETTINGS), { kind: "none" });
+  });
+
+  it("gives the same plan for the same seed and index, and a valid crash plan for the legacy worker", () => {
+    const plan = planOutage(SETTINGS, 4);
+    assert.deepEqual(planOutage(SETTINGS, 4), plan);
+    assert.equal(plan.index, 4);
+    assert.equal(plan.crash.jobId, OUTAGE_JOB_ID);
+    assert.equal(plan.crash.seed, outageSeed(SETTINGS.seed, 4));
+    assert.ok(isCrashPlan(plan.crash));
+    assert.notDeepEqual(planOutage({ ...SETTINGS, seed: 8 }, 4), plan);
+  });
+
+  it("over a long night, uses every crash point and every kind of disruption, each outage with its own hash", () => {
+    const plans = Array.from({ length: 200 }, (_, index) => planOutage(SETTINGS, index));
+    assert.deepEqual(new Set(plans.map((plan) => plan.crash.point)), new Set(CRASH_POINTS));
+    assert.deepEqual(
+      new Set(plans.map((plan) => plan.disruption.kind)),
+      new Set(["none", "payments-down", "search-lag"]),
+    );
+    assert.equal(new Set(plans.map((plan) => planHash(plan.crash))).size, plans.length);
+    for (const plan of plans) {
+      assert.ok(plan.waitMs >= SETTINGS.everyMs * 0.75 && plan.waitMs <= SETTINGS.everyMs * 1.25, String(plan.waitMs));
+    }
+  });
+
+  it("refuses an index that is not a non-negative integer", () => {
+    assert.throws(() => planOutage(SETTINGS, -1), /index must be a non-negative integer/);
+    assert.throws(() => planOutage(SETTINGS, 0.5), RangeError);
+  });
+});
+
+describe("victimCommand and disruptionRequest", () => {
+  it("runs the real legacy worker on the night's database and services, polling, with no plan of its own", () => {
+    const command = victimCommand(URLS, "night/shop.db", false);
+    assert.deepEqual(command.args, [LEGACY_WORKER_SCRIPT]);
+    assert.deepEqual(workerConfigFromEnv(command.env), {
+      dbPath: "night/shop.db",
+      urls: URLS,
+      pollMs: VICTIM_POLL_MS,
+      once: false,
+      tagCharges: false,
+    });
+    assert.equal(command.env[CRASH_POINT_ENV], undefined, "the harness adds the plan");
+  });
+
+  it("switches payments off, or raises its search lag", () => {
+    assert.deepEqual(disruptionRequest({ kind: "payments-down", durationMs: 5 }), { down: true });
+    assert.deepEqual(disruptionRequest({ kind: "search-lag", durationMs: 5, searchLagMs: 9000 }), {
+      down: false,
+      search_lag_ms: 9000,
+    });
+  });
+});
+
+describe("causeOutage", () => {
+  let fixture: ShopFixture;
+  let logs: LogEntry[];
+
+  beforeEach(async () => {
+    fixture = await startShopFixture();
+    logs = [];
+  });
+
+  afterEach(async () => {
+    await fixture.close();
+  });
+
+  function options(crash: FakeCrash, clock: LoopClock): OutageOptions {
+    return {
+      services: fixture.urls,
+      dbPath: fixture.dbPath,
+      tagCharges: true,
+      normalSearchLagMs: 0,
+      reachTimeoutMs: 1000,
+      clock,
+      log: (entry) => logs.push(entry),
+      crash: crash.crash,
+    };
+  }
+
+  it("kills the worker at the plan's crash point and logs the plan hash", async () => {
+    const outage = outageWith({ kind: "none" });
+    const hash = planHash(outage.crash);
+    const crash = fakeCrash();
+    const clock = virtualClock();
+
+    const result = await causeOutage(outage, options(crash, clock));
+
+    assert.deepEqual(result, { outage, planHash: hash, killed: true });
+    assert.deepEqual(crash.calls, [
+      {
+        command: victimCommand(fixture.urls, fixture.dbPath, true),
+        plan: outage.crash,
+        services: fixture.urls,
+        timeoutMs: 1000,
+      },
+    ]);
+    assert.deepEqual(logs, [
+      {
+        service: OUTAGE_NAME,
+        event: "outage_started",
+        outage: 3,
+        plan: outage.crash,
+        plan_hash: hash,
+        disruption: { kind: "none" },
+      },
+      {
+        service: OUTAGE_NAME,
+        event: "worker_killed",
+        outage: 3,
+        plan_hash: hash,
+        point: "after-charge",
+        pid: 4242,
+        exit_code: null,
+        exit_signal: "SIGKILL",
+      },
+    ]);
+    assert.deepEqual(clock.waits, [], "no disruption, so no wait");
+  });
+
+  it("takes the payment service down for a while, then brings it back", async () => {
+    const outage = outageWith({ kind: "payments-down", durationMs: 60_000 });
+    const seen: string[] = [];
+    const clock = clockWith(async () => {
+      await assert.rejects(fixture.clients.payments.health(), /payments service replied 503 service_unavailable/);
+      seen.push("down");
+    });
+
+    await causeOutage(outage, options(fakeCrash(), clock));
+
+    assert.deepEqual(seen, ["down"]);
+    assert.deepEqual(await fixture.clients.payments.health(), { ok: true, service: "payments" });
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "disruption_started", "payments_restored"]);
+    const [, , started, restored] = logs;
+    const hash = planHash(outage.crash);
+    assert.equal(started?.plan_hash, hash);
+    assert.equal(started?.kind, "payments-down");
+    assert.equal(started?.duration_ms, 60_000);
+    assert.equal((started?.payments as { down: boolean }).down, true);
+    assert.equal(restored?.plan_hash, hash);
+    assert.deepEqual(restored?.payments, { down: false, search_lag_ms: 0 });
+  });
+
+  it("lets the search API fall behind for a while, then puts the normal lag back", async () => {
+    await fixture.clients.payments.createCharge({ amount_cents: 100, customer: "cus_ada", metadata: { order_id: "ord_x" } });
+    const outage = outageWith({ kind: "search-lag", durationMs: 60_000, searchLagMs: 600_000 });
+    const seen: Array<{ search: number; list: number }> = [];
+    const clock = clockWith(async () => {
+      seen.push({
+        search: (await fixture.clients.payments.searchCharges({ order_id: "ord_x" })).length,
+        list: (await fixture.clients.payments.listCharges({ order_id: "ord_x" })).length,
+      });
+    });
+
+    await causeOutage(outage, options(fakeCrash(), clock));
+
+    assert.deepEqual(seen, [{ search: 0, list: 1 }], "only the lagging search API misses the charge");
+    assert.equal((await fixture.clients.payments.searchCharges({ order_id: "ord_x" })).length, 1);
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "disruption_started", "payments_restored"]);
+    assert.deepEqual(logs[2]?.payments, { down: false, search_lag_ms: 600_000 });
+    assert.deepEqual(logs[3]?.payments, { down: false, search_lag_ms: 0 });
+  });
+
+  it("logs a worker it could not kill, and still disrupts", async () => {
+    const outage = outageWith({ kind: "payments-down", durationMs: 5 });
+    const crash = fakeCrash(new Error("the job did not reach its crash point within 1000 ms"));
+
+    const result = await causeOutage(outage, options(crash, virtualClock()));
+
+    assert.deepEqual(result, {
+      outage,
+      planHash: planHash(outage.crash),
+      killed: false,
+      error: "the job did not reach its crash point within 1000 ms",
+    });
+    assert.deepEqual(events(logs), ["outage_started", "outage_failed", "disruption_started", "payments_restored"]);
+    assert.equal(logs[1]?.plan_hash, planHash(outage.crash));
+    assert.equal(logs[1]?.error, "the job did not reach its crash point within 1000 ms");
+  });
+
+  it("logs a worker that exited before its crash point", async () => {
+    const outage = outageWith({ kind: "none" }, "before-done");
+    const crash = fakeCrash({ killed: false, exit: { code: 0, signal: null }, pid: 7, stderr: "" });
+
+    const result = await causeOutage(outage, options(crash, virtualClock()));
+
+    assert.deepEqual(result, { outage, planHash: planHash(outage.crash), killed: false });
+    assert.deepEqual(events(logs), ["outage_started", "crash_point_not_reached"]);
+    assert.equal(logs[1]?.point, "before-done");
+    assert.equal(logs[1]?.exit_code, 0);
+  });
+
+  it("skips the disruption once it has been stopped", async () => {
+    const clock = virtualClock();
+    await causeOutage(outageWith({ kind: "payments-down", durationMs: 5 }), {
+      ...options(fakeCrash(), clock),
+      signal: AbortSignal.abort(),
+    });
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed"]);
+    assert.deepEqual(clock.waits, []);
+    assert.deepEqual(await fixture.clients.payments.health(), { ok: true, service: "payments" });
+  });
+
+  it("logs a disruption the payment service refused, and the failed restore", async () => {
+    const clock = virtualClock();
+    const nowhere = { ...fixture.urls, payments: `${fixture.urls.mail}/nowhere` };
+    await causeOutage(outageWith({ kind: "search-lag", durationMs: 5, searchLagMs: 10 }), {
+      ...options(fakeCrash(), clock),
+      services: nowhere,
+    });
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "disruption_failed", "payments_restore_failed"]);
+    assert.match(String(logs[2]?.error), /payments service replied 404 not_found/);
+    assert.equal(logs[3]?.kind, "search-lag");
+    assert.deepEqual(clock.waits, []);
+  });
+});
+
+describe("causeOutage on a real worker", () => {
+  let fixture: ShopFixture;
+
+  beforeEach(async () => {
+    fixture = await startShopFixture();
+  });
+
+  afterEach(async () => {
+    await fixture.close();
+  });
+
+  it("SIGKILLs a real legacy worker mid-job and leaves its order stuck, charged and unacknowledged", async () => {
+    const [order] = placeOrders(fixture.db, 1, 12);
+    assert.ok(order !== undefined);
+    const outage: OutagePlan = {
+      index: 0,
+      waitMs: 0,
+      crash: { jobId: OUTAGE_JOB_ID, point: "after-charge-before-ack", seed: 5 },
+      disruption: { kind: "search-lag", durationMs: 1000, searchLagMs: 600_000 },
+    };
+    const seen: Array<{ search: number; list: number }> = [];
+    const clock = clockWith(async () => {
+      seen.push({
+        search: (await fixture.clients.payments.searchCharges({ order_id: order.id })).length,
+        list: (await fixture.clients.payments.listCharges({ order_id: order.id })).length,
+      });
+    });
+    const logs: LogEntry[] = [];
+
+    const result = await causeOutage(outage, {
+      services: fixture.urls,
+      dbPath: fixture.dbPath,
+      tagCharges: true,
+      normalSearchLagMs: 0,
+      reachTimeoutMs: 20_000,
+      clock,
+      log: (entry) => logs.push(entry),
+    });
+
+    assert.equal(result.killed, true, JSON.stringify(logs));
+    assert.equal(getOrder(fixture.db, order.id)?.status, "PROCESSING");
+    assert.equal((await fixture.clients.payments.listCharges({ order_id: order.id })).length, 1);
+    assert.deepEqual(await fixture.clients.payments.heldTokens(), [], "no reply is left held");
+    assert.deepEqual(seen, [{ search: 0, list: 1 }]);
+    assert.equal((await fixture.clients.payments.searchCharges({ order_id: order.id })).length, 1);
+    const killed = logs.find((entry) => entry.event === "worker_killed");
+    assert.equal(killed?.plan_hash, planHash(outage.crash));
+    assert.equal(typeof killed?.pid, "number");
+  });
+});
+
+describe("runOutages", () => {
+  let fixture: ShopFixture;
+  let logs: LogEntry[];
+
+  beforeEach(async () => {
+    fixture = await startShopFixture();
+    logs = [];
+  });
+
+  afterEach(async () => {
+    await fixture.close();
+  });
+
+  function base(crash: FakeCrash): OutageOptions {
+    return {
+      services: fixture.urls,
+      dbPath: fixture.dbPath,
+      tagCharges: true,
+      normalSearchLagMs: 0,
+      reachTimeoutMs: 1000,
+      log: (entry) => logs.push(entry),
+      crash: crash.crash,
+    };
+  }
+
+  it("causes each seeded outage after its jittered wait, every line naming its plan hash", async () => {
+    const settings: OutageSettings = { seed: 7, everyMs: 1000, disruptionMs: 5, searchLagMs: 100 };
+    const crash = fakeCrash();
+    const clock = virtualClock();
+
+    const results = await runOutages({ ...base(crash), settings, maxOutages: 3, clock });
+
+    const plans = [0, 1, 2].map((index) => planOutage(settings, index));
+    const hashes = plans.map((plan) => planHash(plan.crash));
+    assert.deepEqual(results.map((result) => result.outage), plans);
+    assert.deepEqual(results.map((result) => result.planHash), hashes);
+    assert.ok(results.every((result) => result.killed));
+    assert.deepEqual(crash.calls.map((call) => call.plan), plans.map((plan) => plan.crash));
+    assert.deepEqual(
+      clock.waits,
+      plans.flatMap((plan) => [plan.waitMs, ...(plan.disruption.kind === "none" ? [] : [plan.disruption.durationMs])]),
+    );
+    assert.equal(logs[0]?.event, "payments_restored");
+    assert.equal(logs[0]?.reason, "startup");
+    assert.deepEqual(
+      logs.filter((entry) => entry.event === "outage_scheduled"),
+      plans.map((plan, index) => ({
+        service: OUTAGE_NAME,
+        event: "outage_scheduled",
+        outage: index,
+        wait_ms: plan.waitMs,
+        plan_hash: hashes[index],
+      })),
+    );
+    for (const entry of logs.slice(1)) {
+      assert.ok(hashes.includes(String(entry.plan_hash)), JSON.stringify(entry));
+    }
+    assert.deepEqual(await fixture.clients.payments.health(), { ok: true, service: "payments" });
+  });
+
+  it("puts back a payment service a killed generator left down, and stops mid-wait when its signal aborts", async () => {
+    await fixture.clients.payments.setOutage({ down: true, search_lag_ms: 99_999 });
+    const controller = new AbortController();
+    const crash = fakeCrash();
+
+    const results = await runOutages({
+      ...base(crash),
+      settings: SETTINGS,
+      clock: virtualClock(),
+      signal: controller.signal,
+      log: (entry) => {
+        logs.push(entry);
+        if (entry.event === "outage_scheduled") {
+          controller.abort();
+        }
+      },
+    });
+
+    assert.deepEqual(results, []);
+    assert.deepEqual(crash.calls, []);
+    assert.deepEqual(events(logs), ["payments_restored", "outage_scheduled"]);
+    assert.deepEqual(await fixture.clients.payments.setOutage({ down: false }), { down: false, search_lag_ms: 0 });
+  });
+
+  it("carries on when it cannot reach the payment service at startup, logging to stdout by default", async () => {
+    const nowhere = { ...fixture.urls, payments: `${fixture.urls.mail}/nowhere` };
+    const crash = fakeCrash();
+    const results = await runOutages({
+      ...base(crash),
+      services: nowhere,
+      settings: SETTINGS,
+      signal: AbortSignal.abort(),
+      log: undefined,
+    });
+    assert.deepEqual(results, []);
+    assert.deepEqual(crash.calls, []);
+  });
+
+  it("logs a startup restore it could not make", async () => {
+    const nowhere = { ...fixture.urls, payments: `${fixture.urls.mail}/nowhere` };
+    await runOutages({ ...base(fakeCrash()), services: nowhere, settings: SETTINGS, signal: AbortSignal.abort() });
+    assert.deepEqual(events(logs), ["payments_restore_failed"]);
+    assert.equal(logs[0]?.reason, "startup");
+  });
+
+  it("runs from environment settings until its signal aborts", async () => {
+    const controller = new AbortController();
+    const env = {
+      SHOP_DB: fixture.dbPath,
+      PAYMENTS_URL: fixture.urls.payments,
+      INVENTORY_URL: fixture.urls.inventory,
+      SHIPPING_URL: fixture.urls.shipping,
+      MAIL_URL: fixture.urls.mail,
+      OUTAGE_SEED: "3",
+      OUTAGE_EVERY_MS: "60000",
+    };
+
+    const results = await runOutagesFromEnv(
+      env,
+      (entry) => {
+        logs.push(entry);
+        if (entry.event === "outage_scheduled") {
+          controller.abort();
+        }
+      },
+      controller.signal,
+    );
+
+    assert.deepEqual(results, []);
+    assert.deepEqual(logs[0], {
+      service: OUTAGE_NAME,
+      event: "outages_started",
+      db: fixture.dbPath,
+      seed: 3,
+      every_ms: 60_000,
+      disruption_ms: DEFAULT_DISRUPTION_MS,
+      search_lag_ms: DEFAULT_OUTAGE_SEARCH_LAG_MS,
+    });
+    assert.deepEqual(events(logs), ["outages_started", "payments_restored", "outage_scheduled"]);
+    const first = planOutage(outageConfigFromEnv(env).settings, 0);
+    assert.equal(logs[2]?.plan_hash, planHash(first.crash));
+    assert.equal(logs[2]?.wait_ms, first.waitMs);
+  });
+
+  it("runs as a script: node chaos/outage.ts", async () => {
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      SHOP_DB: fixture.dbPath,
+      PAYMENTS_URL: fixture.urls.payments,
+      INVENTORY_URL: fixture.urls.inventory,
+      SHIPPING_URL: fixture.urls.shipping,
+      MAIL_URL: fixture.urls.mail,
+      OUTAGE_EVERY_MS: "3600000",
+    };
+    delete env.NODE_TEST_CONTEXT;
+
+    const run = await runScriptUntil(OUTAGE_SCRIPT, env, (entry) => entry.event === "outage_scheduled");
+
+    assert.deepEqual(events(run.lines), ["outages_started", "payments_restored", "outage_scheduled"], run.stderr);
+    assert.equal(typeof run.lines[0]?.at, "string");
+  });
+});
+
+describe("a night of traffic and outages", () => {
+  let fixture: ShopFixture;
+
+  beforeEach(async () => {
+    fixture = await startShopFixture();
+  });
+
+  afterEach(async () => {
+    await fixture.close();
+  });
+
+  /** The first night seed whose first outage kills a worker and disrupts nothing else. */
+  function seedWithoutDisruption(settings: OutageSettings): number {
+    let seed = settings.seed;
+    while (planOutage({ ...settings, seed }, 0).disruption.kind !== "none") {
+      seed += 1;
+    }
+    return seed;
+  }
+
+  it("leaves exactly one stuck order, the one the killed worker held, while the traffic's orders finish", async () => {
+    const settings = { seed: 1, everyMs: 1, disruptionMs: 0, searchLagMs: 0 };
+    settings.seed = seedWithoutDisruption(settings);
+    const stopTraffic = new AbortController();
+    const traffic = runTraffic({
+      ctx: { db: fixture.db, clients: fixture.clients, legacyFlags: { tagCharges: true } },
+      ordersPerMinute: 120,
+      seed: 5,
+      workers: 1,
+      pollMs: 200,
+      maxOrders: 40,
+      signal: stopTraffic.signal,
+      log: () => {},
+    });
+    const logs: LogEntry[] = [];
+    let results: OutageResult[] = [];
+    try {
+      results = await runOutages({
+        services: fixture.urls,
+        dbPath: fixture.dbPath,
+        tagCharges: true,
+        normalSearchLagMs: 0,
+        reachTimeoutMs: 30_000,
+        settings,
+        maxOutages: 1,
+        clock: virtualClock(),
+        log: (entry) => logs.push(entry),
+      });
+    } finally {
+      stopTraffic.abort();
+      await traffic;
+    }
+
+    assert.equal(results[0]?.killed, true, JSON.stringify(logs));
+    const stuck = listOrdersByStatus(fixture.db, "PROCESSING");
+    assert.equal(stuck.length, 1, JSON.stringify(stuck));
+    assert.deepEqual(listOrdersByStatus(fixture.db, "FAILED"), []);
+    assert.ok(listOrdersByStatus(fixture.db, "DONE").length >= 1);
+    const [order] = stuck;
+    assert.ok(order !== undefined);
+    assert.equal((await fixture.clients.inventory.listReservations(order.id)).length, 1);
+    const killed = logs.find((entry) => entry.event === "worker_killed");
+    assert.equal(killed?.plan_hash, planHash(planOutage(settings, 0).crash));
+  });
+});

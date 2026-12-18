@@ -72,6 +72,25 @@ export type RunWithCrashOptions = JobRun & {
 
 export type ChildExit = { code: number | null; signal: NodeJS.Signals | null };
 
+/** What `runToCrashPoint` needs: how to start the job, its plan, and the services that may hold its reply. */
+export type CrashPointRun = {
+  command: JobCommand;
+  plan: CrashPlan;
+  services: ServiceUrls;
+  /** Defaults to DEFAULT_TIMEOUT_MS. */
+  timeoutMs?: number;
+};
+
+/** How a job run to its crash point ended. */
+export type CrashPointKill = {
+  /** Whether the job reached the crash point and was killed there; false when it exited first. */
+  killed: boolean;
+  exit: ChildExit;
+  pid: number | undefined;
+  /** The end of what the job wrote to stderr. */
+  stderr: string;
+};
+
 export type CrashRun = {
   plan: CrashPlan;
   planHash: string;
@@ -176,9 +195,7 @@ function tailOf(stream: Readable): () => string {
   return () => tail;
 }
 
-function startJob(options: RunWithCrashOptions): RunningJob {
-  const { orderId, services, dbPath, job, plan } = options;
-  const command = job.command({ orderId, services, dbPath });
+function startJob(command: JobCommand, plan: CrashPlan): RunningJob {
   const child = spawn(process.execPath, command.args, {
     env: childEnv(process.env, command, plan),
     stdio: ["ignore", "pipe", "pipe"],
@@ -257,6 +274,19 @@ async function killAtCrashPoint(
     : { killed: false, exit: await job.exited };
 }
 
+/**
+ * Spawn the job under `plan`, wait for its crash point (the marker, or the
+ * service holding its reply), SIGKILL it there and release any held reply.
+ * When it does not get there within the timeout it is killed anyway and this
+ * throws. Nothing is restarted: what the kill left behind stays as it is.
+ */
+export async function runToCrashPoint(run: CrashPointRun): Promise<CrashPointKill> {
+  const held = heldReplyFor(run.plan, run.services);
+  const job = startJob(run.command, run.plan);
+  const { killed, exit } = await killAtCrashPoint(job, held, run.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  return { killed, exit, pid: job.child.pid, stderr: job.stderr() };
+}
+
 // ---------------------------------------------------------------------------
 // Restart and evidence
 
@@ -287,23 +317,23 @@ function logEntry(options: RunWithCrashOptions, event: string, extra: LogEntry):
  * again with the kill, so every kill can be audited.
  */
 export async function runWithCrash(options: RunWithCrashOptions): Promise<CrashRun> {
+  const { orderId, services, dbPath, job, plan } = options;
   const log = options.log ?? logLine;
-  const hash = planHash(options.plan);
-  const held = heldReplyFor(options.plan, options.services);
-  log(logEntry(options, "crash_planned", { plan: options.plan, plan_hash: hash }));
+  const hash = planHash(plan);
+  log(logEntry(options, "crash_planned", { plan, plan_hash: hash }));
 
-  const job = startJob(options);
-  const { killed, exit } = await killAtCrashPoint(job, held, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const command = job.command({ orderId, services, dbPath });
+  const crash = await runToCrashPoint({ command, plan, services, timeoutMs: options.timeoutMs });
   log(
-    logEntry(options, killed ? "crash_killed" : "crash_point_not_reached", {
-      point: options.plan.point,
+    logEntry(options, crash.killed ? "crash_killed" : "crash_point_not_reached", {
+      point: plan.point,
       plan_hash: hash,
-      pid: job.child.pid,
-      exit_code: exit.code,
-      exit_signal: exit.signal,
+      pid: crash.pid,
+      exit_code: crash.exit.code,
+      exit_signal: crash.exit.signal,
     }),
   );
 
   const evidence = await restartAndSnapshot(options, log);
-  return { plan: options.plan, planHash: hash, killed, exit, stderr: job.stderr(), ...evidence };
+  return { plan, planHash: hash, killed: crash.killed, exit: crash.exit, stderr: crash.stderr, ...evidence };
 }

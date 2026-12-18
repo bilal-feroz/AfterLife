@@ -20,6 +20,7 @@ import {
   heldReplyFor,
   heldTokens,
   releaseHeld,
+  runToCrashPoint,
   runWithCrash,
   type CrashJob,
   type CrashRun,
@@ -165,6 +166,46 @@ describe("runWithCrash without services", () => {
         log: () => {},
       }),
       /within 3000 ms; stderr: stuck on purpose/,
+    );
+  });
+});
+
+describe("runToCrashPoint", () => {
+  it("kills a job at its marker and restarts nothing", async () => {
+    const marker = "console.log(JSON.stringify({ crashpoint: 'after-email', pid: process.pid }));";
+    const result = await runToCrashPoint({
+      command: { args: ["-e", `${marker} setInterval(() => {}, 1000)`], env: {} },
+      plan: planAt("after-email"),
+      services: NOWHERE,
+      timeoutMs: 10_000,
+    });
+
+    assert.equal(result.killed, true, result.stderr);
+    assert.equal(typeof result.pid, "number");
+    assert.notEqual(result.exit.code, 0);
+  });
+
+  it("reports a job that exited before its crash point, with its stderr", async () => {
+    const result = await runToCrashPoint({
+      command: { args: ["-e", "console.error('gave up'); process.exit(3)"], env: {} },
+      plan: planAt("after-email"),
+      services: NOWHERE,
+    });
+
+    assert.equal(result.killed, false);
+    assert.deepEqual(result.exit, { code: 3, signal: null });
+    assert.match(result.stderr, /gave up/);
+  });
+
+  it("kills a job that never gets there, and throws", async () => {
+    await assert.rejects(
+      runToCrashPoint({
+        command: { args: ["-e", "setInterval(() => {}, 1000)"], env: {} },
+        plan: planAt("before-done"),
+        services: NOWHERE,
+        timeoutMs: 300,
+      }),
+      /the job did not reach its crash point within 300 ms/,
     );
   });
 });

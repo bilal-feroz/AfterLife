@@ -62,12 +62,27 @@ function planOrder(seed: number, index: number, random: () => number): NewOrder 
   };
 }
 
+/**
+ * An endless source of the orders `seed` places, in order, without touching a
+ * database: the first `n` it gives are `planOrders(n, seed)`. For traffic that
+ * keeps placing orders all night.
+ */
+export function orderStream(seed: number): () => NewOrder {
+  requireNonNegativeInteger("seed", seed);
+  const random = seededRandom(seed);
+  let index = 0;
+  return () => {
+    const order = planOrder(seed, index, random);
+    index += 1;
+    return order;
+  };
+}
+
 /** The `n` orders `seed` places, without touching a database. */
 export function planOrders(n: number, seed: number): NewOrder[] {
   requireNonNegativeInteger("n", n);
-  requireNonNegativeInteger("seed", seed);
-  const random = seededRandom(seed);
-  return Array.from({ length: n }, (_, index) => planOrder(seed, index, random));
+  const next = orderStream(seed);
+  return Array.from({ length: n }, () => next());
 }
 
 /**
