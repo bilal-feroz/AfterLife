@@ -1,17 +1,19 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { LogEntry } from "../services/kit/http.ts";
 import { DEFAULT_SEARCH_LAG_MS } from "../services/payments/server.ts";
 import type { ServiceUrls } from "../services/start-all.ts";
-import { getOrder, listOrdersByStatus } from "../shop/db.ts";
-import { placeOrders } from "../shop/orders.ts";
+import { getOrder, listOrdersByStatus, setStatus } from "../shop/db.ts";
+import { fulfilOrderLegacy, type LegacyJobContext } from "../shop/jobs/legacy/fulfil-order.ts";
+import { placeOrders, seededOrderId } from "../shop/orders.ts";
 import { startShopFixture, type ShopFixture } from "../shop/testing.ts";
-import { DEFAULT_SHOP_DB, workerConfigFromEnv } from "../shop/worker.ts";
+import { DEFAULT_POLL_MS, DEFAULT_SHOP_DB, WORKER_ORDER_ID_ENV, workerConfigFromEnv } from "../shop/worker.ts";
 import { CRASH_POINT_ENV, CRASH_POINTS, isCrashPlan, planHash, type CrashPointName } from "./crashpoints.ts";
-import type { CrashPointKill, CrashPointRun } from "./harness.ts";
+import { runToCrashPoint, type CrashPointKill, type CrashPointRun } from "./harness.ts";
 import { LEGACY_WORKER_SCRIPT } from "./jobs.ts";
 import { virtualClock, type LoopClock } from "./loop.ts";
 import {
@@ -21,8 +23,11 @@ import {
   DEFAULT_OUTAGE_SEARCH_LAG_MS,
   DEFAULT_OUTAGE_SEED,
   DEFAULT_REACH_TIMEOUT_MS,
+  DEFAULT_SETTLE_MS,
   disruptionRequest,
   jitteredWait,
+  ORDER_POLL_MS,
+  orderOutcome,
   OUTAGE_JOB_ID,
   OUTAGE_NAME,
   outageConfigFromEnv,
@@ -31,7 +36,6 @@ import {
   planOutage,
   runOutages,
   runOutagesFromEnv,
-  VICTIM_POLL_MS,
   victimCommand,
   type Disruption,
   type OutageOptions,
@@ -59,15 +63,22 @@ const SETTINGS: OutageSettings = {
 
 const KILLED: CrashPointKill = { killed: true, exit: { code: null, signal: "SIGKILL" }, pid: 4242, stderr: "" };
 
+/** The events that say what became of an outage's order. */
+const OUTCOMES: readonly string[] = ["order_stuck", "double_picked", "order_escaped"];
+
 type FakeCrash = { calls: CrashPointRun[]; crash: (run: CrashPointRun) => Promise<CrashPointKill> };
 
-/** Stands in for the harness: records each run and answers with `result`, or throws it. */
-function fakeCrash(result: CrashPointKill | Error = KILLED): FakeCrash {
+/**
+ * Stands in for the harness: records each run, does to the run's order what
+ * the workers would have done (`onOrder`), then answers with `result`, or throws it.
+ */
+function fakeCrash(result: CrashPointKill | Error = KILLED, onOrder: (orderId: string) => void = () => {}): FakeCrash {
   const calls: CrashPointRun[] = [];
   return {
     calls,
     crash: async (run) => {
       calls.push(run);
+      onOrder(run.command.env[WORKER_ORDER_ID_ENV] ?? "");
       if (result instanceof Error) {
         throw result;
       }
@@ -94,6 +105,11 @@ function clockWith(during: (ms: number) => Promise<void>): LoopClock {
 
 function events(logs: readonly LogEntry[]): unknown[] {
   return logs.map((entry) => entry.event);
+}
+
+/** The order each run's worker was given. */
+function orderIdsOf(calls: readonly CrashPointRun[]): unknown[] {
+  return calls.map((call) => call.command.env[WORKER_ORDER_ID_ENV]);
 }
 
 function parseLine(line: string): LogEntry {
@@ -147,6 +163,7 @@ describe("outage settings", () => {
       tagCharges: true,
       normalSearchLagMs: DEFAULT_SEARCH_LAG_MS,
       reachTimeoutMs: DEFAULT_REACH_TIMEOUT_MS,
+      settleMs: DEFAULT_SETTLE_MS,
       settings: {
         seed: DEFAULT_OUTAGE_SEED,
         everyMs: DEFAULT_OUTAGE_EVERY_MS,
@@ -167,6 +184,7 @@ describe("outage settings", () => {
       LEGACY_TAG_CHARGES: "no",
       PAYMENTS_SEARCH_LAG_MS: "500",
       OUTAGE_REACH_TIMEOUT_MS: "9000",
+      OUTAGE_SETTLE_MS: "250",
       OUTAGE_SEED: "42",
       OUTAGE_EVERY_MS: "60000",
       OUTAGE_DISRUPTION_MS: "0",
@@ -178,6 +196,7 @@ describe("outage settings", () => {
       tagCharges: false,
       normalSearchLagMs: 500,
       reachTimeoutMs: 9000,
+      settleMs: 250,
       settings: { seed: 42, everyMs: 60_000, disruptionMs: 0, searchLagMs: 7000 },
     });
   });
@@ -189,6 +208,7 @@ describe("outage settings", () => {
       /OUTAGE_REACH_TIMEOUT_MS must be a positive integer, got 0/,
     );
     assert.throws(() => outageConfigFromEnv({ OUTAGE_SEED: "-1" }), RangeError);
+    assert.throws(() => outageConfigFromEnv({ OUTAGE_SETTLE_MS: "-1" }), RangeError);
     assert.throws(() => outageConfigFromEnv({ OUTAGE_SEARCH_LAG_MS: "1.5" }), RangeError);
     assert.throws(() => outageConfigFromEnv({ LEGACY_TAG_CHARGES: "maybe" }), RangeError);
   });
@@ -250,15 +270,16 @@ describe("outage plans", () => {
 });
 
 describe("victimCommand and disruptionRequest", () => {
-  it("runs the real legacy worker on the night's database and services, polling, with no plan of its own", () => {
-    const command = victimCommand(URLS, "night/shop.db", false);
+  it("runs the real legacy worker on the night's database and services, on the one order it was given, with no plan of its own", () => {
+    const command = victimCommand(URLS, "night/shop.db", false, "ord_9");
     assert.deepEqual(command.args, [LEGACY_WORKER_SCRIPT]);
     assert.deepEqual(workerConfigFromEnv(command.env), {
       dbPath: "night/shop.db",
       urls: URLS,
-      pollMs: VICTIM_POLL_MS,
+      pollMs: DEFAULT_POLL_MS,
       once: false,
       tagCharges: false,
+      orderId: "ord_9",
     });
     assert.equal(command.env[CRASH_POINT_ENV], undefined, "the harness adds the plan");
   });
@@ -272,13 +293,32 @@ describe("victimCommand and disruptionRequest", () => {
   });
 });
 
+describe("orderOutcome", () => {
+  it("calls a PROCESSING order stuck, a killed worker's finished or failed order double picked, and anything else escaped", () => {
+    assert.equal(orderOutcome(true, "PROCESSING"), "order_stuck");
+    assert.equal(orderOutcome(false, "PROCESSING"), "order_stuck");
+    assert.equal(orderOutcome(true, "DONE"), "double_picked");
+    assert.equal(orderOutcome(true, "FAILED"), "double_picked");
+    assert.equal(orderOutcome(false, "DONE"), "order_escaped");
+    assert.equal(orderOutcome(false, "FAILED"), "order_escaped");
+    assert.equal(orderOutcome(true, "PENDING"), "order_escaped");
+    assert.equal(orderOutcome(true, "QUARANTINED"), "order_escaped");
+    assert.equal(orderOutcome(true, undefined), "order_escaped");
+  });
+});
+
 describe("causeOutage", () => {
   let fixture: ShopFixture;
   let logs: LogEntry[];
+  /** The older of two PENDING orders: the one the generator chooses. */
+  let orderId: string;
 
   beforeEach(async () => {
     fixture = await startShopFixture();
     logs = [];
+    const [oldest] = placeOrders(fixture.db, 2, 12);
+    assert.ok(oldest !== undefined);
+    orderId = oldest.id;
   });
 
   afterEach(async () => {
@@ -292,50 +332,54 @@ describe("causeOutage", () => {
       tagCharges: true,
       normalSearchLagMs: 0,
       reachTimeoutMs: 1000,
+      settleMs: 0,
       clock,
       log: (entry) => logs.push(entry),
       crash: crash.crash,
     };
   }
 
-  it("kills the worker at the plan's crash point and logs the plan hash", async () => {
+  /** What the real worker does before any crash point: mark its order PROCESSING. */
+  function stuck(id: string): void {
+    setStatus(fixture.db, id, "PROCESSING");
+  }
+
+  /** Finish every PENDING order, so the generator finds none to choose. */
+  function finishAll(): void {
+    for (const order of listOrdersByStatus(fixture.db, "PENDING")) {
+      setStatus(fixture.db, order.id, "DONE");
+    }
+  }
+
+  it("chooses the oldest PENDING order, kills a worker on it at the plan's crash point, and logs the order and the plan hash", async () => {
     const outage = outageWith({ kind: "none" });
     const hash = planHash(outage.crash);
-    const crash = fakeCrash();
+    const crash = fakeCrash(KILLED, stuck);
     const clock = virtualClock();
 
     const result = await causeOutage(outage, options(crash, clock));
 
-    assert.deepEqual(result, { outage, planHash: hash, killed: true });
+    assert.deepEqual(result, {
+      outage,
+      planHash: hash,
+      killed: true,
+      order: { id: orderId, status: "PROCESSING", outcome: "order_stuck" },
+    });
     assert.deepEqual(crash.calls, [
       {
-        command: victimCommand(fixture.urls, fixture.dbPath, true),
+        command: victimCommand(fixture.urls, fixture.dbPath, true, orderId),
         plan: outage.crash,
         services: fixture.urls,
         timeoutMs: 1000,
       },
     ]);
+    const ids = { service: OUTAGE_NAME, outage: 3, plan_hash: hash, order_id: orderId };
     assert.deepEqual(logs, [
-      {
-        service: OUTAGE_NAME,
-        event: "outage_started",
-        outage: 3,
-        plan: outage.crash,
-        plan_hash: hash,
-        disruption: { kind: "none" },
-      },
-      {
-        service: OUTAGE_NAME,
-        event: "worker_killed",
-        outage: 3,
-        plan_hash: hash,
-        point: "after-charge",
-        pid: 4242,
-        exit_code: null,
-        exit_signal: "SIGKILL",
-      },
+      { ...ids, event: "outage_started", plan: outage.crash, disruption: { kind: "none" } },
+      { ...ids, event: "worker_killed", point: "after-charge", pid: 4242, exit_code: null, exit_signal: "SIGKILL" },
+      { ...ids, event: "order_stuck", status: "PROCESSING", killed: true },
     ]);
-    assert.deepEqual(clock.waits, [], "no disruption, so no wait");
+    assert.deepEqual(clock.waits, [], "an order was waiting, nobody else was on it and nothing is disrupted");
   });
 
   it("takes the payment service down for a while, then brings it back", async () => {
@@ -346,12 +390,18 @@ describe("causeOutage", () => {
       seen.push("down");
     });
 
-    await causeOutage(outage, options(fakeCrash(), clock));
+    await causeOutage(outage, options(fakeCrash(KILLED, stuck), clock));
 
     assert.deepEqual(seen, ["down"]);
     assert.deepEqual(await fixture.clients.payments.health(), { ok: true, service: "payments" });
-    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "disruption_started", "payments_restored"]);
-    const [, , started, restored] = logs;
+    assert.deepEqual(events(logs), [
+      "outage_started",
+      "worker_killed",
+      "order_stuck",
+      "disruption_started",
+      "payments_restored",
+    ]);
+    const [, , , started, restored] = logs;
     const hash = planHash(outage.crash);
     assert.equal(started?.plan_hash, hash);
     assert.equal(started?.kind, "payments-down");
@@ -372,16 +422,22 @@ describe("causeOutage", () => {
       });
     });
 
-    await causeOutage(outage, options(fakeCrash(), clock));
+    await causeOutage(outage, options(fakeCrash(KILLED, stuck), clock));
 
     assert.deepEqual(seen, [{ search: 0, list: 1 }], "only the lagging search API misses the charge");
     assert.equal((await fixture.clients.payments.searchCharges({ order_id: "ord_x" })).length, 1);
-    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "disruption_started", "payments_restored"]);
-    assert.deepEqual(logs[2]?.payments, { down: false, search_lag_ms: 600_000 });
-    assert.deepEqual(logs[3]?.payments, { down: false, search_lag_ms: 0 });
+    assert.deepEqual(events(logs), [
+      "outage_started",
+      "worker_killed",
+      "order_stuck",
+      "disruption_started",
+      "payments_restored",
+    ]);
+    assert.deepEqual(logs[3]?.payments, { down: false, search_lag_ms: 600_000 });
+    assert.deepEqual(logs[4]?.payments, { down: false, search_lag_ms: 0 });
   });
 
-  it("logs a worker it could not kill, and still disrupts", async () => {
+  it("logs a worker it could not kill, says what became of its order, and still disrupts", async () => {
     const outage = outageWith({ kind: "payments-down", durationMs: 5 });
     const crash = fakeCrash(new Error("the job did not reach its crash point within 1000 ms"));
 
@@ -392,32 +448,176 @@ describe("causeOutage", () => {
       planHash: planHash(outage.crash),
       killed: false,
       error: "the job did not reach its crash point within 1000 ms",
+      order: { id: orderId, status: "PENDING", outcome: "order_escaped" },
     });
-    assert.deepEqual(events(logs), ["outage_started", "outage_failed", "disruption_started", "payments_restored"]);
+    assert.deepEqual(events(logs), [
+      "outage_started",
+      "outage_failed",
+      "order_escaped",
+      "disruption_started",
+      "payments_restored",
+    ]);
     assert.equal(logs[1]?.plan_hash, planHash(outage.crash));
+    assert.equal(logs[1]?.order_id, orderId);
     assert.equal(logs[1]?.error, "the job did not reach its crash point within 1000 ms");
   });
 
-  it("logs a worker that exited before its crash point", async () => {
+  it("says order_escaped when another worker took the order before its worker started", async () => {
     const outage = outageWith({ kind: "none" }, "before-done");
-    const crash = fakeCrash({ killed: false, exit: { code: 0, signal: null }, pid: 7, stderr: "" });
+    const exited: CrashPointKill = { killed: false, exit: { code: 0, signal: null }, pid: 7, stderr: "" };
+    const crash = fakeCrash(exited, (id) => setStatus(fixture.db, id, "DONE"));
 
     const result = await causeOutage(outage, options(crash, virtualClock()));
 
-    assert.deepEqual(result, { outage, planHash: planHash(outage.crash), killed: false });
-    assert.deepEqual(events(logs), ["outage_started", "crash_point_not_reached"]);
+    assert.deepEqual(result, {
+      outage,
+      planHash: planHash(outage.crash),
+      killed: false,
+      order: { id: orderId, status: "DONE", outcome: "order_escaped" },
+    });
+    assert.deepEqual(events(logs), ["outage_started", "crash_point_not_reached", "order_escaped"]);
     assert.equal(logs[1]?.point, "before-done");
     assert.equal(logs[1]?.exit_code, 0);
+    assert.equal(logs[1]?.order_id, orderId);
+    assert.deepEqual(logs[2], {
+      service: OUTAGE_NAME,
+      event: "order_escaped",
+      outage: 3,
+      plan_hash: planHash(outage.crash),
+      order_id: orderId,
+      status: "DONE",
+      killed: false,
+    });
   });
 
-  it("skips the disruption once it has been stopped", async () => {
+  it("says double_picked when another worker finished the order its worker was killed on", async () => {
+    const outage = outageWith({ kind: "none" });
+    const crash = fakeCrash(KILLED, (id) => setStatus(fixture.db, id, "DONE"));
+
+    const result = await causeOutage(outage, options(crash, virtualClock()));
+
+    assert.deepEqual(result.order, { id: orderId, status: "DONE", outcome: "double_picked" });
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "double_picked"]);
+    assert.deepEqual(logs[2], {
+      service: OUTAGE_NAME,
+      event: "double_picked",
+      outage: 3,
+      plan_hash: planHash(outage.crash),
+      order_id: orderId,
+      status: "DONE",
+      killed: true,
+    });
+  });
+
+  it("watches an order still PROCESSING, and says double_picked when another worker fails it meanwhile", async () => {
+    const waits: number[] = [];
+    const clock = clockWith(async (ms) => {
+      waits.push(ms);
+      if (waits.length === 2) {
+        setStatus(fixture.db, orderId, "FAILED");
+      }
+    });
+
+    const result = await causeOutage(outageWith({ kind: "none" }), {
+      ...options(fakeCrash(KILLED, stuck), clock),
+      settleMs: 1000,
+    });
+
+    assert.deepEqual(result.order, { id: orderId, status: "FAILED", outcome: "double_picked" });
+    assert.deepEqual(waits, [ORDER_POLL_MS, ORDER_POLL_MS]);
+  });
+
+  it("stops watching the order after settleMs, and says order_stuck", async () => {
     const clock = virtualClock();
-    await causeOutage(outageWith({ kind: "payments-down", durationMs: 5 }), {
-      ...options(fakeCrash(), clock),
+
+    const result = await causeOutage(outageWith({ kind: "none" }), {
+      ...options(fakeCrash(KILLED, stuck), clock),
+      settleMs: 4 * ORDER_POLL_MS,
+    });
+
+    assert.deepEqual(result.order, { id: orderId, status: "PROCESSING", outcome: "order_stuck" });
+    assert.deepEqual(clock.waits, [ORDER_POLL_MS, ORDER_POLL_MS, ORDER_POLL_MS, ORDER_POLL_MS]);
+  });
+
+  it("waits for the traffic to place a PENDING order, and chooses that one", async () => {
+    finishAll();
+    const waits: number[] = [];
+    const clock = clockWith(async (ms) => {
+      waits.push(ms);
+      if (waits.length === 3) {
+        placeOrders(fixture.db, 1, 99);
+      }
+    });
+    const crash = fakeCrash(KILLED, stuck);
+
+    const result = await causeOutage(outageWith({ kind: "none" }), options(crash, clock));
+
+    assert.deepEqual(result.order, { id: seededOrderId(99, 0), status: "PROCESSING", outcome: "order_stuck" });
+    assert.deepEqual(orderIdsOf(crash.calls), [seededOrderId(99, 0)]);
+    assert.deepEqual(waits, [ORDER_POLL_MS, ORDER_POLL_MS, ORDER_POLL_MS]);
+  });
+
+  it("logs an outage that found no PENDING order in time, and still disrupts", async () => {
+    finishAll();
+    const outage = outageWith({ kind: "payments-down", durationMs: 5 });
+    const crash = fakeCrash(KILLED, stuck);
+    const clock = virtualClock();
+
+    const result = await causeOutage(outage, options(crash, clock));
+
+    assert.deepEqual(result, {
+      outage,
+      planHash: planHash(outage.crash),
+      killed: false,
+      error: "no PENDING order within 1000 ms",
+    });
+    assert.deepEqual(crash.calls, []);
+    assert.deepEqual(events(logs), ["outage_failed", "disruption_started", "payments_restored"]);
+    assert.equal(logs[0]?.plan_hash, planHash(outage.crash));
+    const polls = Array.from({ length: 1000 / ORDER_POLL_MS }, () => ORDER_POLL_MS);
+    assert.deepEqual(clock.waits, [...polls, 5]);
+  });
+
+  it("stops waiting for an order when it is stopped", async () => {
+    finishAll();
+    const crash = fakeCrash(KILLED, stuck);
+
+    const result = await causeOutage(outageWith({ kind: "payments-down", durationMs: 5 }), {
+      ...options(crash, virtualClock()),
       signal: AbortSignal.abort(),
     });
-    assert.deepEqual(events(logs), ["outage_started", "worker_killed"]);
-    assert.deepEqual(clock.waits, []);
+
+    assert.equal(result.killed, false);
+    assert.equal(result.error, "stopped while waiting for a PENDING order");
+    assert.deepEqual(crash.calls, []);
+    assert.deepEqual(events(logs), ["outage_failed"]);
+  });
+
+  it("logs an outage whose shop database cannot be opened, and still disrupts", async () => {
+    const crash = fakeCrash(KILLED, stuck);
+
+    const result = await causeOutage(outageWith({ kind: "payments-down", durationMs: 5 }), {
+      ...options(crash, virtualClock()),
+      dbPath: join(fixture.dir, "missing", "shop.db"),
+    });
+
+    assert.equal(result.killed, false);
+    assert.equal(typeof result.error, "string");
+    assert.equal(result.order, undefined);
+    assert.deepEqual(crash.calls, []);
+    assert.deepEqual(events(logs), ["outage_failed", "disruption_started", "payments_restored"]);
+  });
+
+  it("skips the disruption once it has been stopped, and stops watching the order at once", async () => {
+    const clock = virtualClock();
+    const result = await causeOutage(outageWith({ kind: "payments-down", durationMs: 5 }), {
+      ...options(fakeCrash(KILLED, stuck), clock),
+      settleMs: 1000,
+      signal: AbortSignal.abort(),
+    });
+    assert.deepEqual(result.order, { id: orderId, status: "PROCESSING", outcome: "order_stuck" });
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "order_stuck"]);
+    assert.deepEqual(clock.waits, [ORDER_POLL_MS]);
     assert.deepEqual(await fixture.clients.payments.health(), { ok: true, service: "payments" });
   });
 
@@ -425,12 +625,18 @@ describe("causeOutage", () => {
     const clock = virtualClock();
     const nowhere = { ...fixture.urls, payments: `${fixture.urls.mail}/nowhere` };
     await causeOutage(outageWith({ kind: "search-lag", durationMs: 5, searchLagMs: 10 }), {
-      ...options(fakeCrash(), clock),
+      ...options(fakeCrash(KILLED, stuck), clock),
       services: nowhere,
     });
-    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "disruption_failed", "payments_restore_failed"]);
-    assert.match(String(logs[2]?.error), /payments service replied 404 not_found/);
-    assert.equal(logs[3]?.kind, "search-lag");
+    assert.deepEqual(events(logs), [
+      "outage_started",
+      "worker_killed",
+      "order_stuck",
+      "disruption_failed",
+      "payments_restore_failed",
+    ]);
+    assert.match(String(logs[3]?.error), /payments service replied 404 not_found/);
+    assert.equal(logs[4]?.kind, "search-lag");
     assert.deepEqual(clock.waits, []);
   });
 });
@@ -446,7 +652,7 @@ describe("causeOutage on a real worker", () => {
     await fixture.close();
   });
 
-  it("SIGKILLs a real legacy worker mid-job and leaves its order stuck, charged and unacknowledged", async () => {
+  it("SIGKILLs a real legacy worker mid-job on the order it chose, and leaves it stuck, charged and unacknowledged", async () => {
     const [order] = placeOrders(fixture.db, 1, 12);
     assert.ok(order !== undefined);
     const outage: OutagePlan = {
@@ -470,11 +676,13 @@ describe("causeOutage on a real worker", () => {
       tagCharges: true,
       normalSearchLagMs: 0,
       reachTimeoutMs: 20_000,
+      settleMs: 0,
       clock,
       log: (entry) => logs.push(entry),
     });
 
     assert.equal(result.killed, true, JSON.stringify(logs));
+    assert.deepEqual(result.order, { id: order.id, status: "PROCESSING", outcome: "order_stuck" });
     assert.equal(getOrder(fixture.db, order.id)?.status, "PROCESSING");
     assert.equal((await fixture.clients.payments.listCharges({ order_id: order.id })).length, 1);
     assert.deepEqual(await fixture.clients.payments.heldTokens(), [], "no reply is left held");
@@ -482,7 +690,88 @@ describe("causeOutage on a real worker", () => {
     assert.equal((await fixture.clients.payments.searchCharges({ order_id: order.id })).length, 1);
     const killed = logs.find((entry) => entry.event === "worker_killed");
     assert.equal(killed?.plan_hash, planHash(outage.crash));
+    assert.equal(killed?.order_id, order.id);
     assert.equal(typeof killed?.pid, "number");
+  });
+
+  function realOptions(logs: LogEntry[]): OutageOptions {
+    return {
+      services: fixture.urls,
+      dbPath: fixture.dbPath,
+      tagCharges: true,
+      normalSearchLagMs: 0,
+      reachTimeoutMs: 20_000,
+      settleMs: 4 * ORDER_POLL_MS,
+      clock: virtualClock(),
+      log: (entry) => logs.push(entry),
+    };
+  }
+
+  function killAfterReserve(seed: number): OutagePlan {
+    return {
+      index: 0,
+      waitMs: 0,
+      crash: { jobId: OUTAGE_JOB_ID, point: "after-reserve", seed },
+      disruption: { kind: "none" },
+    };
+  }
+
+  it("with no traffic workers, leaves the killed worker's order PROCESSING with one reservation, and says order_stuck", async () => {
+    const [oldest, newer] = placeOrders(fixture.db, 2, 13);
+    assert.ok(oldest !== undefined && newer !== undefined);
+    const outage = killAfterReserve(6);
+    const logs: LogEntry[] = [];
+
+    const result = await causeOutage(outage, realOptions(logs));
+
+    assert.equal(result.killed, true, JSON.stringify(logs));
+    assert.deepEqual(result.order, { id: oldest.id, status: "PROCESSING", outcome: "order_stuck" });
+    assert.equal(getOrder(fixture.db, oldest.id)?.status, "PROCESSING");
+    assert.equal((await fixture.clients.inventory.listReservations(oldest.id)).length, 1);
+    assert.equal(getOrder(fixture.db, newer.id)?.status, "PENDING", "the worker ran only the order it was given");
+    assert.deepEqual(await fixture.clients.inventory.listReservations(newer.id), []);
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "order_stuck"]);
+    for (const entry of logs) {
+      assert.equal(entry.order_id, oldest.id, JSON.stringify(entry));
+      assert.equal(entry.plan_hash, planHash(outage.crash), JSON.stringify(entry));
+    }
+    assert.equal(logs[2]?.status, "PROCESSING");
+  });
+
+  it("says double_picked when a second worker picked the same order before ours started, and ran it to DONE", async () => {
+    const [order] = placeOrders(fixture.db, 1, 14);
+    assert.ok(order !== undefined);
+    const orderId = order.id;
+    const outage = killAfterReserve(7);
+    const second: LegacyJobContext = { db: fixture.db, clients: fixture.clients, legacyFlags: { tagCharges: true } };
+    let pickedWhilePending = false;
+    const crash = async (run: CrashPointRun): Promise<CrashPointKill> => {
+      // The second worker picks the order before ours starts, while it is still PENDING...
+      pickedWhilePending = getOrder(fixture.db, orderId)?.status === "PENDING";
+      const kill = await runToCrashPoint(run);
+      // ...and, picking not being claiming, runs the whole job on it as well.
+      await fulfilOrderLegacy(second, orderId);
+      return kill;
+    };
+    const logs: LogEntry[] = [];
+
+    const result = await causeOutage(outage, { ...realOptions(logs), crash });
+
+    assert.equal(pickedWhilePending, true);
+    assert.equal(result.killed, true, JSON.stringify(logs));
+    assert.deepEqual(result.order, { id: orderId, status: "DONE", outcome: "double_picked" });
+    assert.equal(getOrder(fixture.db, orderId)?.status, "DONE");
+    assert.equal((await fixture.clients.inventory.listReservations(orderId)).length, 2);
+    assert.deepEqual(events(logs), ["outage_started", "worker_killed", "double_picked"]);
+    assert.deepEqual(logs[2], {
+      service: OUTAGE_NAME,
+      event: "double_picked",
+      outage: 0,
+      plan_hash: planHash(outage.crash),
+      order_id: orderId,
+      status: "DONE",
+      killed: true,
+    });
   });
 });
 
@@ -506,6 +795,7 @@ describe("runOutages", () => {
       tagCharges: true,
       normalSearchLagMs: 0,
       reachTimeoutMs: 1000,
+      settleMs: 0,
       log: (entry) => logs.push(entry),
       crash: crash.crash,
     };
@@ -513,7 +803,8 @@ describe("runOutages", () => {
 
   it("causes each seeded outage after its jittered wait, every line naming its plan hash", async () => {
     const settings: OutageSettings = { seed: 7, everyMs: 1000, disruptionMs: 5, searchLagMs: 100 };
-    const crash = fakeCrash();
+    const ids = placeOrders(fixture.db, 3, 2).map((order) => order.id);
+    const crash = fakeCrash(KILLED, (id) => setStatus(fixture.db, id, "PROCESSING"));
     const clock = virtualClock();
 
     const results = await runOutages({ ...base(crash), settings, maxOutages: 3, clock });
@@ -524,6 +815,11 @@ describe("runOutages", () => {
     assert.deepEqual(results.map((result) => result.planHash), hashes);
     assert.ok(results.every((result) => result.killed));
     assert.deepEqual(crash.calls.map((call) => call.plan), plans.map((plan) => plan.crash));
+    assert.deepEqual(orderIdsOf(crash.calls), ids, "each outage takes the oldest order still PENDING");
+    assert.deepEqual(
+      results.map((result) => result.order),
+      ids.map((id) => ({ id, status: "PROCESSING", outcome: "order_stuck" })),
+    );
     assert.deepEqual(
       clock.waits,
       plans.flatMap((plan) => [plan.waitMs, ...(plan.disruption.kind === "none" ? [] : [plan.disruption.durationMs])]),
@@ -669,7 +965,7 @@ describe("a night of traffic and outages", () => {
     return seed;
   }
 
-  it("leaves exactly one stuck order, the one the killed worker held, while the traffic's orders finish", async () => {
+  it("leaves the outage's order as the log says, stuck or double picked when its worker was killed, and no other order PROCESSING", async () => {
     const settings = { seed: 1, everyMs: 1, disruptionMs: 0, searchLagMs: 0 };
     settings.seed = seedWithoutDisruption(settings);
     const stopTraffic = new AbortController();
@@ -678,7 +974,7 @@ describe("a night of traffic and outages", () => {
       ordersPerMinute: 120,
       seed: 5,
       workers: 1,
-      pollMs: 200,
+      pollMs: DEFAULT_POLL_MS,
       maxOrders: 40,
       signal: stopTraffic.signal,
       log: () => {},
@@ -686,15 +982,17 @@ describe("a night of traffic and outages", () => {
     const logs: LogEntry[] = [];
     let results: OutageResult[] = [];
     try {
+      // On the system clock: the generator waits for the traffic's real orders,
+      // then watches its order long enough for a worker that picked it too to finish.
       results = await runOutages({
         services: fixture.urls,
         dbPath: fixture.dbPath,
         tagCharges: true,
         normalSearchLagMs: 0,
         reachTimeoutMs: 30_000,
+        settleMs: 3000,
         settings,
         maxOutages: 1,
-        clock: virtualClock(),
         log: (entry) => logs.push(entry),
       });
     } finally {
@@ -702,15 +1000,30 @@ describe("a night of traffic and outages", () => {
       await traffic;
     }
 
-    assert.equal(results[0]?.killed, true, JSON.stringify(logs));
-    const stuck = listOrdersByStatus(fixture.db, "PROCESSING");
-    assert.equal(stuck.length, 1, JSON.stringify(stuck));
-    assert.deepEqual(listOrdersByStatus(fixture.db, "FAILED"), []);
-    assert.ok(listOrdersByStatus(fixture.db, "DONE").length >= 1);
-    const [order] = stuck;
-    assert.ok(order !== undefined);
-    assert.equal((await fixture.clients.inventory.listReservations(order.id)).length, 1);
-    const killed = logs.find((entry) => entry.event === "worker_killed");
-    assert.equal(killed?.plan_hash, planHash(planOutage(settings, 0).crash));
+    const [result] = results;
+    assert.ok(result !== undefined);
+    const { order } = result;
+    assert.ok(order !== undefined, JSON.stringify(logs));
+    const said = logs.filter((entry) => OUTCOMES.some((outcome) => outcome === entry.event));
+    assert.deepEqual(
+      said.map((entry) => [entry.event, entry.order_id]),
+      [[order.outcome, order.id]],
+      JSON.stringify(logs),
+    );
+    assert.equal(said[0]?.status, getOrder(fixture.db, order.id)?.status, "the log agrees with the database");
+    assert.deepEqual(
+      listOrdersByStatus(fixture.db, "PROCESSING").map((processing) => processing.id),
+      order.outcome === "order_stuck" ? [order.id] : [],
+      "no other order is left PROCESSING",
+    );
+    if (result.killed) {
+      assert.ok(order.outcome === "order_stuck" || order.outcome === "double_picked", order.outcome);
+      const killed = logs.find((entry) => entry.event === "worker_killed");
+      assert.equal(killed?.order_id, order.id);
+      assert.equal(killed?.plan_hash, planHash(planOutage(settings, 0).crash));
+    } else {
+      // The traffic's worker took the order between the generator choosing it and its worker starting.
+      assert.equal(order.outcome, "order_escaped", JSON.stringify(logs));
+    }
   });
 });
