@@ -9,6 +9,7 @@ import {
   CATALOG,
   CUSTOMERS,
   MAX_QUANTITY,
+  orderStream,
   placeOrders,
   planOrders,
   seededOrderId,
@@ -79,6 +80,29 @@ describe("planOrders", () => {
     assert.throws(() => planOrders(-1, 1), RangeError);
     assert.throws(() => planOrders(1.5, 1), /n must be a non-negative integer/);
     assert.throws(() => planOrders(1, -1), /seed must be a non-negative integer/);
+  });
+});
+
+describe("orderStream", () => {
+  it("gives the same orders as planOrders, one at a time, and carries on past them", () => {
+    const next = orderStream(7);
+    const streamed = Array.from({ length: 25 }, () => next());
+    assert.deepEqual(streamed, planOrders(25, 7));
+    assert.equal(next().id, seededOrderId(7, 25));
+  });
+
+  it("keeps each stream's place separately", () => {
+    const first = orderStream(3);
+    const second = orderStream(3);
+    first();
+    first();
+    assert.equal(second().id, "ord_3_000001");
+    assert.equal(first().id, "ord_3_000003");
+  });
+
+  it("refuses a seed that is not a non-negative integer", () => {
+    assert.throws(() => orderStream(-1), /seed must be a non-negative integer/);
+    assert.throws(() => orderStream(2.5), RangeError);
   });
 });
 
