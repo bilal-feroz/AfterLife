@@ -32,7 +32,7 @@ export const AFTERLIFE_OMEGA_SCRIPT = fileURLToPath(
 const LEGACY_FLAGS: LegacyFlags = { tagCharges: true };
 
 /** Where this run's shop database and services are, as the shop's scripts read them. */
-export function shopEnv(run: JobRun): Env {
+export function shopEnv(run: Pick<JobRun, "services" | "dbPath">): Env {
   return {
     SHOP_DB: run.dbPath,
     PAYMENTS_URL: run.services.payments,
