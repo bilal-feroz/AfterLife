@@ -2,28 +2,50 @@
 // jittered by a seeded random) one outage happens:
 //
 //   1. a crash point is picked from a seeded plan;
-//   2. a real legacy worker (`node shop/worker.ts`) starts under that plan,
-//      takes the next PENDING order from the traffic, and is SIGKILLed by the
-//      chaos harness at the crash point, mid-job;
-//   3. sometimes the payment service also goes into outage mode, or its search
+//   2. the generator chooses the order: the oldest PENDING one, waiting for the
+//      traffic to place one when there is none;
+//   3. a real legacy worker (`node shop/worker.ts`) starts under that plan,
+//      with WORKER_ORDER_ID naming the order, and is SIGKILLed by the chaos
+//      harness at the crash point, mid-job;
+//   4. the generator reads the order again and says what became of it (see
+//      orderOutcome): `order_stuck`, `double_picked` when another legacy worker
+//      picked the same order at the same moment ("picking is not claiming")
+//      and finished or failed it, or `order_escaped`;
+//   5. sometimes the payment service also goes into outage mode, or its search
 //      API lags further behind, for a while, and is then put back.
 //
-// Every log line names the outage's plan hash, so each stuck order can be
-// traced to the kill that made it. This is the only way a night gets stuck
-// orders: nothing here writes the shop database.
+// Every log line names the outage's plan hash, and every line about the order
+// names its id, so each stuck order can be traced to the kill that made it.
+// This is the only way a night gets stuck orders: the generator reads orders
+// but never changes one.
 //
 // Run it with `node chaos/outage.ts`; settings come from the environment (see
 // outageConfigFromEnv). SIGINT or SIGTERM stops it between outages or mid-wait;
 // the payment service is put back first.
 
 import { createHash } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
 import { errorMessage, logLine, type LogEntry, type Logger } from "../services/kit/http.ts";
-import { isMainModule, readInteger, readText, requireNonNegativeInteger, type Env } from "../services/kit/service.ts";
+import {
+  ensureParentDir,
+  isMainModule,
+  readInteger,
+  readText,
+  requireNonNegativeInteger,
+  type Env,
+} from "../services/kit/service.ts";
 import { createPaymentsClient, type OutageRequest } from "../services/payments/client.ts";
 import { DEFAULT_SEARCH_LAG_MS } from "../services/payments/server.ts";
 import type { ServiceUrls } from "../services/start-all.ts";
+import { getOrder, listOrdersByStatus, openShopDb, type Order, type OrderStatus } from "../shop/db.ts";
 import { seededRandom } from "../shop/orders.ts";
-import { DEFAULT_SHOP_DB, readFlag, serviceUrlsFromEnv, stopSignalFrom } from "../shop/worker.ts";
+import {
+  DEFAULT_SHOP_DB,
+  readFlag,
+  serviceUrlsFromEnv,
+  stopSignalFrom,
+  WORKER_ORDER_ID_ENV,
+} from "../shop/worker.ts";
 import { CRASH_POINTS, planHash, type CrashPlan, type CrashPointName } from "./crashpoints.ts";
 import { runToCrashPoint, type CrashPointKill, type CrashPointRun, type JobCommand } from "./harness.ts";
 import { LEGACY_WORKER_SCRIPT, shopEnv } from "./jobs.ts";
@@ -37,18 +59,20 @@ export const DEFAULT_OUTAGE_SEED = 1;
 export const DEFAULT_DISRUPTION_MS = 10 * 60 * 1000;
 /** How far behind the search API falls during a search-lag disruption. */
 export const DEFAULT_OUTAGE_SEARCH_LAG_MS = 20 * 60 * 1000;
-/** How long the worker may take to get an order and reach the crash point. */
+/** How long the generator waits for a PENDING order, and then for its worker to reach the crash point. */
 export const DEFAULT_REACH_TIMEOUT_MS = 5 * 60 * 1000;
+/**
+ * How long the generator keeps looking at an order still PROCESSING after the
+ * kill, in case another worker picked it too and is still running the job.
+ */
+export const DEFAULT_SETTLE_MS = 5000;
 /** The wait before an outage lands this far either side of OUTAGE_EVERY_MS, as a fraction of it. */
 export const JITTER = 0.25;
 /** The share of outages that also take the payment service down, and the share that raise its search lag. */
 export const PAYMENTS_DOWN_SHARE = 0.25;
 export const SEARCH_LAG_SHARE = 0.25;
-/**
- * How often the doomed worker looks for a PENDING order. Faster than the
- * traffic's workers, so it takes the next order before they do.
- */
-export const VICTIM_POLL_MS = 50;
+/** How often the generator looks for a PENDING order, and at a PROCESSING one while it settles. */
+export const ORDER_POLL_MS = 50;
 /** The job id in every outage's crash plan: the legacy worker. */
 export const OUTAGE_JOB_ID = "legacy";
 
@@ -81,8 +105,10 @@ export type OutageOptions = {
   tagCharges: boolean;
   /** The search lag the payment service goes back to after a disruption. */
   normalSearchLagMs: number;
-  /** How long the worker may take to reach the crash point. */
+  /** How long to wait for a PENDING order, and then for the worker to reach the crash point. */
   reachTimeoutMs: number;
+  /** How long to keep looking at an order still PROCESSING after the kill. */
+  settleMs: number;
   /** Defaults to the system clock. */
   clock?: LoopClock;
   /** Stops the generator between outages and cuts every wait short. */
@@ -99,14 +125,25 @@ export type OutageLoopOptions = OutageOptions & {
   maxOutages?: number;
 };
 
+/** What became of the order the outage's worker was given. */
+export type OrderOutcome = "order_stuck" | "double_picked" | "order_escaped";
+
+/** The order the outage's worker was given, its status once it settled, and what that means. */
+export type OutageOrder = { id: string; status: OrderStatus | null; outcome: OrderOutcome };
+
 export type OutageResult = {
   outage: OutagePlan;
   planHash: string;
   /** Whether a worker was killed at the crash point. */
   killed: boolean;
-  /** Why no worker was killed, when starting it or waiting for it failed. */
+  /** Absent when no PENDING order turned up in time. */
+  order?: OutageOrder;
+  /** Why no worker was killed, when finding an order, starting the worker or waiting for it failed. */
   error?: string;
 };
+
+/** What one outage did besides its disruption. */
+type KillResult = Omit<OutageResult, "outage" | "planHash">;
 
 export type OutageConfig = {
   services: ServiceUrls;
@@ -114,6 +151,7 @@ export type OutageConfig = {
   tagCharges: boolean;
   normalSearchLagMs: number;
   reachTimeoutMs: number;
+  settleMs: number;
   settings: OutageSettings;
 };
 
@@ -174,6 +212,7 @@ function contextOf(options: OutageOptions): OutageContext {
     tagCharges: options.tagCharges,
     normalSearchLagMs: options.normalSearchLagMs,
     reachTimeoutMs: options.reachTimeoutMs,
+    settleMs: options.settleMs,
     clock: options.clock ?? systemLoopClock,
     signal: options.signal,
     log: options.log ?? logLine,
@@ -183,38 +222,140 @@ function contextOf(options: OutageOptions): OutageContext {
 
 /**
  * The doomed worker: the real legacy worker on the night's database and
- * services, polling until it gets an order. The harness adds the crash plan.
+ * services, given the one order it runs. The harness adds the crash plan.
  */
-export function victimCommand(services: ServiceUrls, dbPath: string, tagCharges: boolean): JobCommand {
+export function victimCommand(
+  services: ServiceUrls,
+  dbPath: string,
+  tagCharges: boolean,
+  orderId: string,
+): JobCommand {
   return {
     args: [LEGACY_WORKER_SCRIPT],
     env: {
       ...shopEnv({ services, dbPath }),
-      WORKER_ONCE: "false",
-      WORKER_POLL_MS: String(VICTIM_POLL_MS),
+      [WORKER_ORDER_ID_ENV]: orderId,
       LEGACY_TAG_CHARGES: String(tagCharges),
     },
   };
 }
 
-/** Start the worker under the outage's plan and kill it at the crash point. Never throws: a failure is logged and returned. */
-async function killWorker(outage: OutagePlan, hash: string, ctx: OutageContext): Promise<Omit<OutageResult, "outage" | "planHash">> {
-  const ids = { outage: outage.index, plan_hash: hash };
+/**
+ * What became of the order, from whether its worker was killed at the crash
+ * point and the order's status once it settled:
+ *
+ * - `order_stuck`: still PROCESSING, with nobody left on it.
+ * - `double_picked`: the worker was killed mid-job, yet the order is DONE or
+ *   FAILED. Another legacy worker picked it before ours marked it PROCESSING
+ *   (picking is not claiming) and ran the whole job too.
+ * - `order_escaped`: anything else, such as another worker taking the order
+ *   before ours started, so ours left it alone and was never killed.
+ */
+export function orderOutcome(killed: boolean, status: OrderStatus | undefined): OrderOutcome {
+  if (status === "PROCESSING") {
+    return "order_stuck";
+  }
+  if (killed && (status === "DONE" || status === "FAILED")) {
+    return "double_picked";
+  }
+  return "order_escaped";
+}
+
+/** The oldest PENDING order, the one a legacy worker would pick next. */
+function oldestPending(db: DatabaseSync): Order | undefined {
+  return listOrdersByStatus(db, "PENDING")[0];
+}
+
+/**
+ * The oldest PENDING order, looking again every ORDER_POLL_MS until one turns
+ * up. Undefined when none does within reachTimeoutMs, or the generator stops.
+ */
+async function waitForPendingOrder(db: DatabaseSync, ctx: OutageContext): Promise<Order | undefined> {
+  const giveUpAt = ctx.clock.now() + ctx.reachTimeoutMs;
+  let order = oldestPending(db);
+  while (order === undefined && ctx.clock.now() < giveUpAt) {
+    if (!(await ctx.clock.sleep(ORDER_POLL_MS, ctx.signal))) {
+      return undefined;
+    }
+    order = oldestPending(db);
+  }
+  return order;
+}
+
+/**
+ * The order's status once nobody is on it: while it is PROCESSING it is read
+ * again every ORDER_POLL_MS, for up to settleMs, so a worker that picked it
+ * too gets to finish. Undefined when the order no longer exists.
+ */
+async function settledStatus(db: DatabaseSync, orderId: string, ctx: OutageContext): Promise<OrderStatus | undefined> {
+  const giveUpAt = ctx.clock.now() + ctx.settleMs;
+  let status = getOrder(db, orderId)?.status;
+  while (status === "PROCESSING" && ctx.clock.now() < giveUpAt) {
+    if (!(await ctx.clock.sleep(ORDER_POLL_MS, ctx.signal))) {
+      break;
+    }
+    status = getOrder(db, orderId)?.status;
+  }
+  return status;
+}
+
+/** Start the worker on `orderId` under the outage's plan and kill it at the crash point. Never throws: a failure is logged and returned. */
+async function killWorkerOn(outage: OutagePlan, ids: LogEntry, orderId: string, ctx: OutageContext): Promise<KillResult> {
   try {
     const crash = await ctx.crash({
-      command: victimCommand(ctx.services, ctx.dbPath, ctx.tagCharges),
+      command: victimCommand(ctx.services, ctx.dbPath, ctx.tagCharges, orderId),
       plan: outage.crash,
       services: ctx.services,
       timeoutMs: ctx.reachTimeoutMs,
     });
     const event = crash.killed ? "worker_killed" : "crash_point_not_reached";
     const exit = { pid: crash.pid, exit_code: crash.exit.code, exit_signal: crash.exit.signal };
-    ctx.log(entry(event, { ...ids, point: outage.crash.point, ...exit }));
+    ctx.log(entry(event, { ...ids, order_id: orderId, point: outage.crash.point, ...exit }));
     return { killed: crash.killed };
   } catch (error) {
     const message = errorMessage(error);
-    ctx.log(entry("outage_failed", { ...ids, point: outage.crash.point, error: message }));
+    ctx.log(entry("outage_failed", { ...ids, order_id: orderId, point: outage.crash.point, error: message }));
     return { killed: false, error: message };
+  }
+}
+
+function noOrderError(ctx: OutageContext): string {
+  return ctx.signal?.aborted === true
+    ? "stopped while waiting for a PENDING order"
+    : `no PENDING order within ${ctx.reachTimeoutMs} ms`;
+}
+
+/** Choose the order, kill a worker on it, and say what became of the order. */
+async function killOnOldestPending(outage: OutagePlan, hash: string, db: DatabaseSync, ctx: OutageContext): Promise<KillResult> {
+  const ids = { outage: outage.index, plan_hash: hash };
+  const chosen = await waitForPendingOrder(db, ctx);
+  if (chosen === undefined) {
+    const error = noOrderError(ctx);
+    ctx.log(entry("outage_failed", { ...ids, point: outage.crash.point, error }));
+    return { killed: false, error };
+  }
+  ctx.log(
+    entry("outage_started", { ...ids, plan: outage.crash, disruption: outage.disruption, order_id: chosen.id }),
+  );
+  const kill = await killWorkerOn(outage, ids, chosen.id, ctx);
+  const settled = await settledStatus(db, chosen.id, ctx);
+  const order: OutageOrder = { id: chosen.id, status: settled ?? null, outcome: orderOutcome(kill.killed, settled) };
+  ctx.log(entry(order.outcome, { ...ids, order_id: order.id, status: order.status, killed: kill.killed }));
+  return { ...kill, order };
+}
+
+/** Open the shop database and run the outage's kill on it. Never throws: a failure is logged and returned. */
+async function killInShop(outage: OutagePlan, hash: string, ctx: OutageContext): Promise<KillResult> {
+  let db: DatabaseSync | undefined;
+  try {
+    db = openShopDb(ctx.dbPath);
+    return await killOnOldestPending(outage, hash, db, ctx);
+  } catch (error) {
+    const message = errorMessage(error);
+    ctx.log(entry("outage_failed", { outage: outage.index, plan_hash: hash, point: outage.crash.point, error: message }));
+    return { killed: false, error: message };
+  } finally {
+    db?.close();
   }
 }
 
@@ -255,23 +396,15 @@ async function disrupt(outage: OutagePlan, hash: string, ctx: OutageContext): Pr
 }
 
 /**
- * Cause one outage: kill a real legacy worker mid-job at the plan's crash
- * point, then run the plan's disruption, if any, for its duration. The order
- * the worker held stays as the kill left it. Never throws: failures are logged
- * and returned.
+ * Cause one outage: choose the oldest PENDING order, kill a real legacy worker
+ * mid-job on it at the plan's crash point, say what became of the order, then
+ * run the plan's disruption, if any, for its duration. The order stays as the
+ * kill left it. Never throws: failures are logged and returned.
  */
 export async function causeOutage(outage: OutagePlan, options: OutageOptions): Promise<OutageResult> {
   const ctx = contextOf(options);
   const hash = planHash(outage.crash);
-  ctx.log(
-    entry("outage_started", {
-      outage: outage.index,
-      plan: outage.crash,
-      plan_hash: hash,
-      disruption: outage.disruption,
-    }),
-  );
-  const result = await killWorker(outage, hash, ctx);
+  const result = await killInShop(outage, hash, ctx);
   await disrupt(outage, hash, ctx);
   return { outage, planHash: hash, ...result };
 }
@@ -308,8 +441,9 @@ export async function runOutages(options: OutageLoopOptions): Promise<OutageResu
  * Settings from `OUTAGE_EVERY_MS` (default 45 minutes), `OUTAGE_SEED`
  * (default 1), `OUTAGE_DISRUPTION_MS` (default 10 minutes),
  * `OUTAGE_SEARCH_LAG_MS` (default 20 minutes), `OUTAGE_REACH_TIMEOUT_MS`
- * (default 5 minutes), `PAYMENTS_SEARCH_LAG_MS` (the normal lag, as the
- * payment service reads it), `SHOP_DB`, the service URLs and `LEGACY_TAG_CHARGES`.
+ * (default 5 minutes), `OUTAGE_SETTLE_MS` (default 5 seconds),
+ * `PAYMENTS_SEARCH_LAG_MS` (the normal lag, as the payment service reads it),
+ * `SHOP_DB`, the service URLs and `LEGACY_TAG_CHARGES`.
  */
 export function outageConfigFromEnv(env: Env): OutageConfig {
   return {
@@ -321,6 +455,7 @@ export function outageConfigFromEnv(env: Env): OutageConfig {
       "OUTAGE_REACH_TIMEOUT_MS",
       readInteger(env, "OUTAGE_REACH_TIMEOUT_MS", DEFAULT_REACH_TIMEOUT_MS),
     ),
+    settleMs: readInteger(env, "OUTAGE_SETTLE_MS", DEFAULT_SETTLE_MS),
     settings: {
       seed: readInteger(env, "OUTAGE_SEED", DEFAULT_OUTAGE_SEED),
       everyMs: requirePositiveInteger("OUTAGE_EVERY_MS", readInteger(env, "OUTAGE_EVERY_MS", DEFAULT_OUTAGE_EVERY_MS)),
@@ -330,9 +465,10 @@ export function outageConfigFromEnv(env: Env): OutageConfig {
   };
 }
 
-/** Run the outage generator with settings from the environment until the signal aborts. */
+/** Run the outage generator with settings from the environment, creating the shop database's folder, until the signal aborts. */
 export async function runOutagesFromEnv(env: Env, log: Logger, signal?: AbortSignal): Promise<OutageResult[]> {
   const config = outageConfigFromEnv(env);
+  ensureParentDir(config.dbPath);
   log(
     entry("outages_started", {
       db: config.dbPath,

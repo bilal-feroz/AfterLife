@@ -2,6 +2,11 @@
 // logs one JSON line, and repeats. Run it with `node shop/worker.ts`; settings
 // come from the environment (see workerConfigFromEnv). SIGINT or SIGTERM stops
 // it after the order in hand.
+//
+// With WORKER_ORDER_ID set it runs the legacy job on that one order instead, if
+// it is still PENDING, and exits. That is a test hook for the chaos outage
+// generator, which has to know which order the worker it kills was holding; it
+// is not a fix to the legacy job.
 
 import type { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -16,7 +21,7 @@ import {
 } from "../services/kit/service.ts";
 import type { ServiceName, ServiceUrls } from "../services/start-all.ts";
 import { createServiceClients } from "./clients.ts";
-import { listOrdersByStatus, openShopDb, type Order } from "./db.ts";
+import { getOrder, listOrdersByStatus, openShopDb, type Order, type OrderStatus } from "./db.ts";
 import {
   fulfilOrderLegacy,
   type LegacyJobContext,
@@ -27,6 +32,8 @@ import {
 export const WORKER_NAME = "legacy-worker";
 export const DEFAULT_SHOP_DB = ".afterlife/shop.db";
 export const DEFAULT_POLL_MS = 1000;
+/** Names the one order the worker runs, when set (see runLegacyWorkerOnOrder). */
+export const WORKER_ORDER_ID_ENV = "WORKER_ORDER_ID";
 
 /** Each service's URL variable and its default port, matching services/start-all.ts. */
 const SERVICE_ENDPOINTS: Readonly<Record<ServiceName, { env: string; port: number }>> = {
@@ -50,6 +57,13 @@ export type WorkerOptions = {
   log?: Logger;
 };
 
+export type SingleOrderOptions = {
+  /** When it has aborted already, the worker does nothing. */
+  signal?: AbortSignal;
+  /** Gets one entry. Defaults to one JSON line on stdout. */
+  log?: Logger;
+};
+
 export type WorkerSummary = { processed: number; done: number; failed: number };
 
 export type WorkerConfig = {
@@ -58,6 +72,8 @@ export type WorkerConfig = {
   pollMs: number;
   once: boolean;
   tagCharges: boolean;
+  /** From WORKER_ORDER_ID: run this one order, if it is still PENDING, then exit. Absent when unset. */
+  orderId?: string;
 };
 
 /** What `stopSignalFrom` needs from `process`. */
@@ -80,6 +96,15 @@ export function outcomeLogEntry(outcome: LegacyOutcome): LogEntry {
     status: outcome.status,
   };
   return outcome.status === "FAILED" ? { ...entry, error: outcome.error } : entry;
+}
+
+/** The log line for an order the worker was given but left alone, because it was not PENDING or does not exist. */
+export function skippedLogEntry(orderId: string, status: OrderStatus | undefined): LogEntry {
+  return { service: WORKER_NAME, event: "order_skipped", order_id: orderId, status: status ?? null };
+}
+
+function noWork(): WorkerSummary {
+  return { processed: 0, done: 0, failed: 0 };
 }
 
 function tally(summary: WorkerSummary, outcome: LegacyOutcome): WorkerSummary {
@@ -109,7 +134,7 @@ export async function runLegacyWorker(
 ): Promise<WorkerSummary> {
   const pollMs = requireNonNegativeInteger("pollMs", options.pollMs);
   const log = options.log ?? logLine;
-  let summary: WorkerSummary = { processed: 0, done: 0, failed: 0 };
+  let summary = noWork();
   while (options.signal?.aborted !== true) {
     const order = oldestPending(ctx.db);
     if (order !== undefined) {
@@ -121,6 +146,32 @@ export async function runLegacyWorker(
     }
   }
   return summary;
+}
+
+/**
+ * A test hook, not a fix to the legacy job: run the legacy job on `orderId`
+ * alone if it is still PENDING, log one line, and return. An order that is not
+ * PENDING, or does not exist, is left alone and logged as `order_skipped`.
+ */
+export async function runLegacyWorkerOnOrder(
+  ctx: LegacyJobContext,
+  orderId: string,
+  options: SingleOrderOptions = {},
+): Promise<WorkerSummary> {
+  const log = options.log ?? logLine;
+  if (options.signal?.aborted === true) {
+    return noWork();
+  }
+  // LEGACY: looking is not claiming here either. Another worker can pick the
+  // same order between this read and the job marking it PROCESSING.
+  const order = getOrder(ctx.db, orderId);
+  if (order?.status !== "PENDING") {
+    log(skippedLogEntry(orderId, order?.status));
+    return noWork();
+  }
+  const outcome = await fulfilOrderLegacy(ctx, orderId);
+  log(outcomeLogEntry(outcome));
+  return tally(noWork(), outcome);
 }
 
 /** `env[name]` as a yes/no flag (1/0, true/false, yes/no, on/off); unset or blank gives `fallback`. */
@@ -155,19 +206,25 @@ export function serviceUrlsFromEnv(env: Env): ServiceUrls {
 
 /**
  * Settings from `SHOP_DB`, the service URL variables, `WORKER_POLL_MS`,
- * `WORKER_ONCE` (default off) and `LEGACY_TAG_CHARGES` (default on).
+ * `WORKER_ONCE` (default off), `LEGACY_TAG_CHARGES` (default on) and
+ * `WORKER_ORDER_ID` (default unset: the worker picks orders itself).
  */
 export function workerConfigFromEnv(env: Env): WorkerConfig {
-  return {
+  const config: WorkerConfig = {
     dbPath: readText(env, "SHOP_DB", DEFAULT_SHOP_DB),
     urls: serviceUrlsFromEnv(env),
     pollMs: readInteger(env, "WORKER_POLL_MS", DEFAULT_POLL_MS),
     once: readFlag(env, "WORKER_ONCE", false),
     tagCharges: readFlag(env, "LEGACY_TAG_CHARGES", true),
   };
+  const orderId = readText(env, WORKER_ORDER_ID_ENV, "");
+  return orderId === "" ? config : { ...config, orderId };
 }
 
-/** Open the shop database named by the environment, creating its folder, and run the worker on it. */
+/**
+ * Open the shop database named by the environment, creating its folder, and
+ * run the worker on it: on the one order WORKER_ORDER_ID names, when it is set.
+ */
 export async function runWorkerFromEnv(
   env: Env,
   log: Logger,
@@ -182,7 +239,9 @@ export async function runWorkerFromEnv(
       clients: createServiceClients(config.urls),
       legacyFlags: { tagCharges: config.tagCharges },
     };
-    return await runLegacyWorker(ctx, { pollMs: config.pollMs, once: config.once, signal, log });
+    return config.orderId === undefined
+      ? await runLegacyWorker(ctx, { pollMs: config.pollMs, once: config.once, signal, log })
+      : await runLegacyWorkerOnOrder(ctx, config.orderId, { signal, log });
   } finally {
     db.close();
   }
