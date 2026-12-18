@@ -1,0 +1,33 @@
+// The order job as an Omega port, after the Surgeon's fix. The first port
+// resumed its workflow from the last checkpoint, so the step that was running
+// when the process died ran again and called its service a second time. It
+// now drives the saga instead (shop/jobs/durable/fulfil-order.ts): every step
+// is journaled, looks before it acts and sends an idempotency key derived from
+// the order id, so a step that runs again after a crash finds its own earlier
+// effect instead of repeating it. Every step runs at least once, made safe by
+// those keys.
+//
+// Run it as a script with `node shop/jobs/durable/fulfil-order.naive.ts`;
+// settings come from the environment (see durableJobConfigFromEnv).
+
+import { logLine } from "../../../services/kit/http.ts";
+import { isMainModule } from "../../../services/kit/service.ts";
+import { recoverOrder } from "./fulfil-order.ts";
+import { runOrderFromEnv, type DurableJobContext, type DurableOutcome } from "./kit.ts";
+
+/** Names the port in its log lines. */
+export const NAIVE_ACTOR = "naive-omega";
+
+/**
+ * Fulfil an order, or recover it after a crash: plan from the saga's journal
+ * and re-drive the epoch, taking over the step the dead process had started.
+ * An order with no journal yet starts from its first step. A settled order is
+ * left as it is.
+ */
+export async function fulfilOrderNaive(ctx: DurableJobContext, orderId: string): Promise<DurableOutcome> {
+  return await recoverOrder(ctx, orderId);
+}
+
+if (isMainModule(import.meta.url)) {
+  await runOrderFromEnv(process.env, logLine, NAIVE_ACTOR, fulfilOrderNaive);
+}

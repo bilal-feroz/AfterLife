@@ -3,7 +3,16 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fakeAttempts, fakeSessionId, FIXTURES_DIR, jobIdOf, parseFakeArgs, runFakeTirion } from "./fake-tirion.ts";
+import {
+  costMicrosFrom,
+  DEFAULT_COST_MICROS,
+  fakeAttempts,
+  fakeSessionId,
+  FIXTURES_DIR,
+  jobIdOf,
+  parseFakeArgs,
+  runFakeTirion,
+} from "./fake-tirion.ts";
 
 const SESSION = "surgeon-2026-12-18-legacy";
 const JOB_FILE = join("shop", "jobs", "legacy", "fulfil-order.ts");
@@ -51,6 +60,18 @@ describe("fake tirion", () => {
     const again = runFakeTirion(argv(), { TIRION_HOME: home });
     assert.match((JSON.parse(again.stdout) as { final_text: string }).final_text, /already in place/);
     assert.equal(fakeAttempts(home, SESSION), 2);
+  });
+
+  it("reports the cost FAKE_TIRION_COST_MICROS names, 0 included, else its default", () => {
+    assert.equal(costMicrosFrom({ FAKE_TIRION_COST_MICROS: "0" }), 0);
+    assert.equal(costMicrosFrom({ FAKE_TIRION_COST_MICROS: " 250000 " }), 250_000);
+    assert.equal(costMicrosFrom({}), DEFAULT_COST_MICROS);
+    assert.equal(costMicrosFrom({ FAKE_TIRION_COST_MICROS: " " }), DEFAULT_COST_MICROS);
+    assert.equal(costMicrosFrom({ FAKE_TIRION_COST_MICROS: "-1" }), DEFAULT_COST_MICROS);
+    assert.equal(costMicrosFrom({ FAKE_TIRION_COST_MICROS: "1.5" }), DEFAULT_COST_MICROS);
+    const free = runFakeTirion(argv(), { TIRION_HOME: home, FAKE_TIRION_COST_MICROS: "0" });
+    assert.equal(free.exitCode, 0);
+    assert.equal((JSON.parse(free.stdout) as { usage: { session: { estimated_usd_micros: number } } }).usage.session.estimated_usd_micros, 0);
   });
 
   it("exits 75 for the first FAKE_TIRION_FAIL_TIMES runs of a session", () => {

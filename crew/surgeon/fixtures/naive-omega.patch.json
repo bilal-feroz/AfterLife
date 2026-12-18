@@ -1,0 +1,15 @@
+{
+  "description": "The fix the fake Tirion applies for the job `naive-omega`: the port runs the saga, whose every step looks before it acts and sends an idempotency key derived from the order id. The `before` files are this checkout's own, so the patch applies to a clone of the committed code.",
+  "files": [
+    {
+      "path": "shop/jobs/durable/fulfil-order.naive.ts",
+      "before": "../../../shop/jobs/durable/fulfil-order.naive.ts",
+      "after": "naive-omega-job.after.txt"
+    },
+    {
+      "path": "shop/jobs/durable/fulfil-order.naive.test.ts",
+      "before": "../../../shop/jobs/durable/fulfil-order.naive.test.ts",
+      "after": "naive-omega-test.after.txt"
+    }
+  ]
+}

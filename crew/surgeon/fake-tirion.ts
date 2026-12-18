@@ -8,7 +8,8 @@
 // Settings (they reach it only through TIRION_PASS_ENV, like a provider key):
 //   FAKE_TIRION_FAIL_TIMES   the first N runs of a session exit 75 ("provider connection lost")
 //   FAKE_TIRION_PATCH        the patch file; default fixtures/<jobId>.patch.json
-//   FAKE_TIRION_COST_MICROS  the cost it reports, in millionths of a dollar
+//   FAKE_TIRION_COST_MICROS  the cost it reports, in millionths of a dollar (0 included);
+//                            unset, it reports DEFAULT_COST_MICROS
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -145,6 +146,13 @@ export function applyPatch(worktree: string, files: readonly FilePatch[]): "appl
   return "applied";
 }
 
+/** FAKE_TIRION_COST_MICROS as a whole number of micro-dollars, 0 included; unset, blank or not a whole number gives DEFAULT_COST_MICROS. */
+export function costMicrosFrom(env: Env): number {
+  const text = nonEmpty(env.FAKE_TIRION_COST_MICROS);
+  const value = text === undefined ? Number.NaN : Number(text);
+  return Number.isInteger(value) && value >= 0 ? value : DEFAULT_COST_MICROS;
+}
+
 function countFrom(env: Env, name: string): number {
   const value = Number(nonEmpty(env[name]) ?? "0");
   return Number.isInteger(value) && value > 0 ? value : 0;
@@ -211,7 +219,7 @@ export function runFakeTirion(argv: readonly string[], env: Env): FakeRun {
   }
   const attempts = (previous ?? 0) + 1;
   writeFileAtomic(statePath, JSON.stringify({ attempts }));
-  const costMicros = countFrom(env, "FAKE_TIRION_COST_MICROS") || DEFAULT_COST_MICROS;
+  const costMicros = costMicrosFrom(env);
   if (attempts <= countFrom(env, "FAKE_TIRION_FAIL_TIMES")) {
     const outcome = { status: "incomplete", reason: "provider_connection_lost" };
     return {
