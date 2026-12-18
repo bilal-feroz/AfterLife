@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AFTERLIFE crash matrix</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; color: #1b1b1b; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #c8c8c8; padding: 0.5rem 0.75rem; vertical-align: top; text-align: left; }
+td.green { background: #dff5e1; }
+td.red { background: #fbe0e0; }
+td.none { background: #eeeeee; }
+td ul { margin: 0.25rem 0 0; padding-left: 1.1rem; font-size: 0.85rem; }
+.running { margin-top: 0.35rem; font-size: 0.8rem; color: #555555; }
+tfoot th, tfoot td { font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>Crash matrix</h1>
+<p>Generated 2026-12-18T18:36:07.769Z. Each cell kills the job with SIGKILL at the crash point, runs the job's own restart path, and checks the six invariants.</p>
+<table>
+<thead><tr><th scope="col">Crash point</th><th scope="col">legacy</th><th scope="col">naive-omega</th><th scope="col">afterlife-omega</th></tr></thead>
+<tbody>
+<tr><th scope="row">after-reserve</th><td class="red"><strong>red</strong><ul><li><b>stock-conserved</b>: SKU-LAMP: 996 available + 4 reserved, 1000 at the start; the order holds 4 and needs 2</li></ul><div class="running">duplicate charges so far: $0.00</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td></tr>
+<tr><th scope="row">after-charge-before-ack</th><td class="red"><strong>red</strong><ul><li><b>charge-at-most-once</b>: 2 live charges: ch_KQn4Uuqr1cDf, ch_LZlajrxZdWv7</li><li><b>stock-conserved</b>: SKU-LAMP: 988 available + 12 reserved, 1000 at the start; the order holds 4 and needs 2</li></ul><div class="running">duplicate charges so far: $99.98</div></td><td class="red"><strong>red</strong><ul><li><b>charge-at-most-once</b>: 2 live charges: ch_rSnLyCpw9mFQ, ch_jRlCzXHxv6nJ</li></ul><div class="running">duplicate charges so far: $99.98</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td></tr>
+<tr><th scope="row">after-charge</th><td class="red"><strong>red</strong><ul><li><b>charge-at-most-once</b>: 2 live charges: ch_Q9Ol1Mf9HIeS, ch_kt4K6yStbtat</li><li><b>stock-conserved</b>: SKU-LAMP: 980 available + 20 reserved, 1000 at the start; the order holds 4 and needs 2</li></ul><div class="running">duplicate charges so far: $199.96</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $99.98</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td></tr>
+<tr><th scope="row">after-shipment-before-ack</th><td class="red"><strong>red</strong><ul><li><b>charge-at-most-once</b>: 2 live charges: ch_eldJjuz42gik, ch_diYdP2fXmkhp</li><li><b>stock-conserved</b>: SKU-LAMP: 972 available + 28 reserved, 1000 at the start; the order holds 4 and needs 2</li></ul><div class="running">duplicate charges so far: $299.94</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $99.98</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td></tr>
+<tr><th scope="row">after-shipment</th><td class="red"><strong>red</strong><ul><li><b>charge-at-most-once</b>: 2 live charges: ch_G2kWIDNPxyTX, ch_u1bRSlsxO2w1</li><li><b>stock-conserved</b>: SKU-LAMP: 964 available + 36 reserved, 1000 at the start; the order holds 4 and needs 2</li></ul><div class="running">duplicate charges so far: $399.92</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $99.98</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td></tr>
+<tr><th scope="row">after-email</th><td class="red"><strong>red</strong><ul><li><b>charge-at-most-once</b>: 2 live charges: ch_wOEZmbew8frJ, ch_bkhqaEQ6hdzv</li><li><b>stock-conserved</b>: SKU-LAMP: 956 available + 44 reserved, 1000 at the start; the order holds 4 and needs 2</li></ul><div class="running">duplicate charges so far: $499.90</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $99.98</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td></tr>
+<tr><th scope="row">before-done</th><td class="red"><strong>red</strong><ul><li><b>charge-at-most-once</b>: 2 live charges: ch_iIgc6znXa82e, ch_sSeBEx8JbEkA</li><li><b>stock-conserved</b>: SKU-LAMP: 948 available + 52 reserved, 1000 at the start; the order holds 4 and needs 2</li></ul><div class="running">duplicate charges so far: $599.88</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $99.98</div></td><td class="green"><strong>green</strong><div class="running">duplicate charges so far: $0.00</div></td></tr>
+</tbody>
+<tfoot><tr><th scope="row">Duplicate charges</th><td>$599.88</td><td>$99.98</td><td>$0.00</td></tr></tfoot>
+</table>
+<p>Duplicate charges across the matrix: $699.86</p>
+</body>
+</html>
