@@ -15,13 +15,19 @@
 param(
   [Parameter(Mandatory = $true)][string]$Task,
   [string]$Prompt = '',
-  [int]$TimeoutSeconds = 3600
+  [int]$TimeoutSeconds = 3600,
+  # A folder holding node.exe 22.18 or later, put first on PATH for Tirion's shell.
+  [string]$NodeDir = $env:AFTERLIFE_NODE_DIR
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $spec = Join-Path $root "docs/tasks/$Task.md"
 if (-not (Test-Path $spec)) { throw "No spec at $spec" }
+
+if ($NodeDir) { $env:PATH = "$NodeDir;$env:PATH" }
+$nodeVersion = [version]((node --version).TrimStart('v'))
+if ($nodeVersion -lt [version]'22.18.0') { throw "Node $nodeVersion is too old: Omega and type stripping need 22.18 or later. Pass -NodeDir." }
 
 if (-not $env:TIRION_HOME) { $env:TIRION_HOME = Join-Path $HOME '.tirion' }
 $tirion = Get-Command tirion -ErrorAction SilentlyContinue
@@ -34,7 +40,7 @@ $sessionId = "build-$Task".ToLower()
 
 $instruction = "Implement the spec in docs/tasks/$Task.md. Follow AGENTS.md. Run npm test before you finish. $Prompt"
 
-& $bin --cd $root --prompt $instruction --format result-json --access workspace `
+& $bin --cd $root --prompt $instruction --format result-json --access workspace --allow-network=registry.npmjs.org `
   --session-id $sessionId --resume-existing --timeout $TimeoutSeconds | Set-Content -Encoding utf8 $result
 
 Write-Host "Tirion finished $Task with exit code $LASTEXITCODE. Receipt: $result"
