@@ -1,9 +1,14 @@
 // The order job ported to an Omega workflow the way most teams would port it
 // first (Omega cookbook recipe 39): one tool step per external call, a
 // checkpoint after every step, and a resume from the last checkpoint after a
-// crash. It calls the services exactly like the legacy job: no idempotency
-// keys and no look before acting. Every deliberate flaw is marked `NAIVE:`;
-// shop/jobs/durable/fulfil-order.ts is the port that fixes them.
+// crash. Every deliberate flaw that is left is marked `NAIVE:`;
+// shop/jobs/durable/fulfil-order.ts is the port that fixes them all.
+//
+// The step that was running when the process died runs again on resume, so
+// every step is safe to repeat: each effect step first looks (the consistent
+// `GET ...?order_id=` list APIs) and acts only when nothing is there, and sends
+// an Idempotency-Key `<step>:<orderId>`; mark_done leaves a DONE order alone.
+// Each call runs at least once, made safe by idempotency keys.
 //
 // The runner writes nothing to disk itself. Each `workflow.checkpointed`
 // event is written from the awaited onEvent handler, to a temp file that is
@@ -35,10 +40,12 @@ import {
   type ToolDefinition,
 } from "@future-agi/omega-core";
 import { crashpoint, holdReplyAt } from "../../../chaos/crashpoints.ts";
+import { inTransaction } from "../../../services/kit/db.ts";
 import { logLine } from "../../../services/kit/http.ts";
 import { isMainModule } from "../../../services/kit/service.ts";
 import { recordEvent, setStatus, type Order } from "../../db.ts";
 import { confirmationEmail, legacyChargeRequest, type LegacyFlags } from "../legacy/fulfil-order.ts";
+import { idempotencyKeyFor } from "./fulfil-order.ts";
 import {
   isSettled,
   markFailed,
@@ -55,61 +62,106 @@ export const NAIVE_ACTOR = "naive-omega";
 
 export const NAIVE_WORKFLOW_ID = "fulfil-order-naive";
 
-/** The charge is tagged with the order id, as the legacy job sends it in the chaos harness. */
+/**
+ * The charge is tagged with the order id, as the legacy job sends it in the
+ * chaos harness. The tag is what lets the list API find the charge again.
+ */
 const NAIVE_FLAGS: LegacyFlags = { tagCharges: true };
 
 /** Every tool step gets the order id from the run's input. */
 const ORDER_ARGUMENTS: JsonObject = { orderId: "{{input.orderId}}" };
 
-type StepCall = (ctx: DurableJobContext, order: Order) => Promise<JsonObject>;
+/** A step's call. `idempotencyKey` is `<step>:<orderId>`, the same on every attempt. */
+type StepCall = (ctx: DurableJobContext, order: Order, idempotencyKey: string) => Promise<JsonObject>;
 
 type NaiveStep = { id: string; description: string; call: StepCall };
 
-// NAIVE: none of the calls below looks before it acts or sends an
-// Idempotency-Key. A step killed after its call and before its checkpoint
-// runs again on resume, and the service does the thing twice.
-//
-// The crash points are the legacy job's (see kit.ts): a step passes the pause
-// point of the step before it as it starts, after that step's checkpoint.
+/** What a look-before-act found or made, and whether it was found. */
+export type Effect<T> = { record: T; reused: boolean };
 
-async function reserveStock(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
-  const reservation = await ctx.clients.inventory.reserve({
-    order_id: order.id,
-    sku: order.sku,
-    quantity: order.quantity,
-  });
-  return { reservationId: reservation.id };
+/**
+ * The record `look` finds, else the one `act` makes. A step that runs again
+ * after its call landed finds that call's record and does nothing twice.
+ */
+export async function lookThenAct<T>(
+  look: () => Promise<T | undefined>,
+  act: () => Promise<T>,
+): Promise<Effect<T>> {
+  const found = await look();
+  return found === undefined ? { record: await act(), reused: false } : { record: found, reused: true };
 }
 
-async function chargeCard(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
+// Each effect step looks first and acts only when nothing is there, and sends
+// its idempotency key with the call. The crash points are the legacy job's
+// (see kit.ts): a step passes the pause point of the step before it as it
+// starts, after that step's checkpoint.
+
+async function reserveStock(ctx: DurableJobContext, order: Order, idempotencyKey: string): Promise<JsonObject> {
+  const { inventory } = ctx.clients;
+  const { record, reused } = await lookThenAct(
+    async () => (await inventory.listReservations(order.id)).find((held) => held.status === "reserved"),
+    () =>
+      inventory.reserve(
+        { order_id: order.id, sku: order.sku, quantity: order.quantity },
+        { idempotencyKey },
+      ),
+  );
+  return { reservationId: record.id, reused };
+}
+
+async function chargeCard(ctx: DurableJobContext, order: Order, idempotencyKey: string): Promise<JsonObject> {
   await crashpoint("after-reserve", ctx.crash);
-  const { charge } = await ctx.clients.payments.createCharge(
-    legacyChargeRequest(order, NAIVE_FLAGS),
-    holdReplyAt("after-charge-before-ack", ctx.crash?.env),
+  const { payments } = ctx.clients;
+  // The list API is consistent; the search API lags and could miss a charge made a moment ago.
+  const { record, reused } = await lookThenAct(
+    async () =>
+      (await payments.listCharges({ order_id: order.id })).find((existing) => existing.status === "succeeded"),
+    async () =>
+      (
+        await payments.createCharge(legacyChargeRequest(order, NAIVE_FLAGS), {
+          idempotencyKey,
+          ...holdReplyAt("after-charge-before-ack", ctx.crash?.env),
+        })
+      ).charge,
   );
-  return { chargeId: charge.id };
+  return { chargeId: record.id, reused };
 }
 
-async function createShipment(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
+async function createShipment(ctx: DurableJobContext, order: Order, idempotencyKey: string): Promise<JsonObject> {
   await crashpoint("after-charge", ctx.crash);
-  const shipment = await ctx.clients.shipping.createShipment(
-    { order_id: order.id, address: order.address },
-    holdReplyAt("after-shipment-before-ack", ctx.crash?.env),
+  const { shipping } = ctx.clients;
+  const { record, reused } = await lookThenAct(
+    async () => (await shipping.listShipments(order.id)).find((existing) => existing.status === "created"),
+    () =>
+      shipping.createShipment(
+        { order_id: order.id, address: order.address },
+        { idempotencyKey, ...holdReplyAt("after-shipment-before-ack", ctx.crash?.env) },
+      ),
   );
-  return { shipmentId: shipment.id };
+  return { shipmentId: record.id, reused };
 }
 
-async function sendEmail(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
+async function sendEmail(ctx: DurableJobContext, order: Order, idempotencyKey: string): Promise<JsonObject> {
   await crashpoint("after-shipment", ctx.crash);
-  const message = await ctx.clients.mail.sendMessage(confirmationEmail(order));
-  return { messageId: message.id };
+  const { mail } = ctx.clients;
+  const { record, reused } = await lookThenAct(
+    async () => (await mail.listMessages(order.id)).at(0),
+    () => mail.sendMessage(confirmationEmail(order), { idempotencyKey }),
+  );
+  return { messageId: record.id, reused };
 }
 
 async function markDone(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
   await crashpoint("after-email", ctx.crash);
   await crashpoint("before-done", ctx.crash);
-  setStatus(ctx.db, order.id, "DONE");
-  recordEvent(ctx.db, { orderId: order.id, actor: NAIVE_ACTOR, event: "fulfilled" });
+  // `order` was read as the step started. One transaction: the order is DONE
+  // with its event, or neither is written.
+  if (order.status !== "DONE") {
+    inTransaction(ctx.db, () => {
+      setStatus(ctx.db, order.id, "DONE");
+      recordEvent(ctx.db, { orderId: order.id, actor: NAIVE_ACTOR, event: "fulfilled" });
+    });
+  }
   return { status: "DONE" };
 }
 
@@ -131,6 +183,11 @@ export function orderIdOf(input: JsonObject): string {
   return orderId;
 }
 
+/** `<step>:<orderId>`: derived from business ids only, so every attempt at a step sends the same key. */
+export function naiveIdempotencyKey(stepId: string, orderId: string): string {
+  return idempotencyKeyFor(stepId, orderId);
+}
+
 /** One tool per step, each reading the order from the shop database and calling one service. */
 export function naiveTools(ctx: DurableJobContext): ToolDefinition[] {
   return NAIVE_STEPS.map((step) =>
@@ -138,8 +195,10 @@ export function naiveTools(ctx: DurableJobContext): ToolDefinition[] {
       name: step.id,
       description: step.description,
       inputSchema: { orderId: "string" },
-      execute: async (input: JsonObject): Promise<JsonObject> =>
-        step.call(ctx, requireOrder(ctx.db, orderIdOf(input))),
+      execute: async (input: JsonObject): Promise<JsonObject> => {
+        const order = requireOrder(ctx.db, orderIdOf(input));
+        return step.call(ctx, order, naiveIdempotencyKey(step.id, order.id));
+      },
     }),
   );
 }
@@ -212,7 +271,8 @@ function createRunner(ctx: DurableJobContext, checkpointPath: string): AgentWork
     autoTracing: false,
   });
   // NAIVE: no tool journal, as in the recipe, so a resumed tool step runs
-  // again. `false` pins that whatever OMEGA_TOOL_JOURNAL_DIR says.
+  // again; each step's look before acting and idempotency key make that
+  // repeat safe. `false` pins that whatever OMEGA_TOOL_JOURNAL_DIR says.
   return new AgentWorkflowRunner({
     runtime,
     agents: [],
@@ -243,7 +303,8 @@ function settle(ctx: DurableJobContext, orderId: string, output: AgentWorkflowRu
 /**
  * Fulfil an order with the workflow, or resume it from its last checkpoint on
  * disk when it has one. Completed steps are not run again; the step that was
- * running when the process died is. A settled order is left as it is.
+ * running when the process died is, and finds and reuses whatever its first
+ * attempt already did. A settled order is left as it is.
  * Throws only when the order does not exist.
  */
 export async function fulfilOrderNaive(ctx: DurableJobContext, orderId: string): Promise<DurableOutcome> {
