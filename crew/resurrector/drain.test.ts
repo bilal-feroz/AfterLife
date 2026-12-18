@@ -194,7 +194,7 @@ describe("drain", () => {
     insertOrder(fixture.db, { ...ORDER, status: "PROCESSING" });
     queue({ orderId: "ord_1", class: "SAFE_EXECUTE", confirmedSteps: {} });
     const summary = await drainFromEnv(
-      { ...shopEnv({ orderId: "ord_1", services: fixture.urls, dbPath: fixture.dbPath }), [RESURRECTOR_QUEUE_ENV]: queuePath },
+      { ...shopEnv({ services: fixture.urls, dbPath: fixture.dbPath }), [RESURRECTOR_QUEUE_ENV]: queuePath },
       (entry) => logs.push(entry),
     );
     assert.equal(summary.resurrected, 1);
