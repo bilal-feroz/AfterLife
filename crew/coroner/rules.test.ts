@@ -2,6 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { Order } from "../../shop/db.ts";
 import { SAGA_ACTOR } from "../../shop/jobs/durable/fulfil-order.ts";
+import { KEYED_ACTORS, RESURRECTOR_ACTOR } from "../actors.ts";
 import { LEGACY_ACTOR } from "../../shop/jobs/legacy/fulfil-order.ts";
 import {
   reachableEvidence,
@@ -14,6 +15,7 @@ import {
   type Shipment,
 } from "./evidence.ts";
 import {
+  aftercare,
   CORONER_CLASSES,
   classify,
   dollars,
@@ -390,6 +392,20 @@ describe("classify", () => {
     assertReasons(safe.reasons, [/no idempotency key for the order was sent in the last 1 hour$/]);
   });
 
+  it("keeps the Resurrector's keys open too, so a half-done recovery is never re-run with fresh keys", () => {
+    assert.deepEqual(KEYED_ACTORS, [SAGA_ACTOR, RESURRECTOR_ACTOR]);
+    const fenced = (age: number): Evidence =>
+      evidence({
+        auditLog: reachableEvidence("auditLog", [
+          { ...auditEvent(1, RESURRECTOR_ACTOR, new Date(Date.parse(GATHERED_AT) - age).toISOString()), event: "fenced" },
+        ]),
+      });
+    const open = classify(ORDER, fenced(HOUR));
+    assert.equal(open.class, "QUARANTINE");
+    assertReasons(open.reasons, [/^resurrector sent idempotency keys for the order \(audit event fenced at .*\), still inside their window of 24 hours$/]);
+    assert.equal(classify(ORDER, fenced(DAY)).class, "SAFE_EXECUTE");
+  });
+
   it("is pure: the same input gives the same answer, and nothing is changed", () => {
     const input = evidence({
       ...charged(charge("ch_1")),
@@ -404,6 +420,128 @@ describe("classify", () => {
 
   it("refuses evidence gathered for another order", () => {
     assert.throws(() => classify({ ...ORDER, id: "ord_2" }, evidence()), /evidence for ord_1 cannot classify ord_2/);
+  });
+});
+
+describe("aftercare", () => {
+  const FINISHED_AT = "2026-01-01T00:05:00.000Z";
+  const LATE_AT = "2026-01-01T00:10:00.000Z";
+  const DONE: Order = { ...ORDER, status: "DONE" };
+
+  /** What an order the Resurrector finished looks like: one of each effect, all before it finished. */
+  function finished(changes: Partial<Evidence> = {}): Evidence {
+    return evidence({
+      ...charged(charge("ch_1")),
+      shipping: reachableEvidence("shipping", [shipment("shp_1")]),
+      mail: reachableEvidence("mail", [message("msg_1")]),
+      ...changes,
+    });
+  }
+
+  function classified(result: ReturnType<typeof aftercare>): { class: CoronerClass; reasons: string[] } {
+    assert.equal(result.status, "found", JSON.stringify(result));
+    return result.status === "found" ? result.classification : assert.fail();
+  }
+
+  it("finds nothing when there is exactly one of each effect", () => {
+    assert.deepEqual(aftercare(DONE, finished(), FINISHED_AT), { status: "ok" });
+  });
+
+  it("quarantines a second shipment a late worker booked, naming it against the finish", () => {
+    const late = { ...shipment("shp_2"), created_at: LATE_AT };
+    const result = classified(
+      aftercare(DONE, finished({ shipping: reachableEvidence("shipping", [late, shipment("shp_1")]) }), FINISHED_AT),
+    );
+    assert.equal(result.class, "QUARANTINE");
+    assert.deepEqual(result.reasons, [
+      `a late worker acted after recovery: shipment shp_2 booked at ${LATE_AT}, after the Resurrector finished at ${FINISHED_AT}`,
+    ]);
+  });
+
+  it("quarantines a second email, a second reservation and a late untagged charge", () => {
+    const result = classified(
+      aftercare(
+        DONE,
+        finished({
+          mail: reachableEvidence("mail", [message("msg_1"), { ...message("msg_2"), sent_at: LATE_AT }]),
+          inventory: reachableEvidence("inventory", [reservation("res_1"), { ...reservation("res_2"), created_at: LATE_AT }]),
+          untaggedCharges: reachableEvidence("untaggedCharges", [
+            { ...untagged("ch_legacy"), created_at: LATE_AT },
+            { ...untagged("ch_refunded"), status: "refunded" },
+          ]),
+        }),
+        FINISHED_AT,
+      ),
+    );
+    assert.equal(result.class, "QUARANTINE");
+    assertReasons(result.reasons, [
+      /^a late worker acted after recovery: stock reservation res_2 taken at 2026-01-01T00:10:00.000Z, after/,
+      /^a late worker acted after recovery: email msg_2 sent at 2026-01-01T00:10:00.000Z, after/,
+      /^untagged charge ch_legacy \(\$49.99 from cus_ada\) .* may be a second charge; it was made at 2026-01-01T00:10:00.000Z, after/,
+    ]);
+    assert.ok(!result.reasons.some((reason) => reason.includes("ch_refunded")), "a refunded charge took nothing");
+  });
+
+  it("reconciles a second charge, naming it and when it came, and lists the other duplicates too", () => {
+    const result = classified(
+      aftercare(
+        DONE,
+        finished({
+          ...charged(charge("ch_1"), charge("ch_2", { created_at: LATE_AT })),
+          shipping: reachableEvidence("shipping", [shipment("shp_1"), { ...shipment("shp_2"), created_at: LATE_AT }]),
+        }),
+        FINISHED_AT,
+      ),
+    );
+    assert.equal(result.class, "RECONCILE");
+    assert.equal(
+      result.reasons[0],
+      `a late worker acted after recovery: charge ch_2 ($49.99) made at ${LATE_AT}, after the Resurrector finished at ${FINISHED_AT}`,
+    );
+    assertReasons(result.reasons, [
+      /^the consistent list API confirms 2 live charges for one order the Resurrector finished: ch_1 \(\$49.99\), ch_2/,
+      /^keep ch_1, the first; propose refunding ch_2 for a human to approve$/,
+      /^a late worker acted after recovery: shipment shp_2/,
+    ]);
+  });
+
+  it("says when a duplicate came before the Resurrector finished, without blaming a late worker", () => {
+    const result = classified(
+      aftercare(DONE, finished({ shipping: reachableEvidence("shipping", [shipment("shp_1"), shipment("shp_2")]) }), FINISHED_AT),
+    );
+    assert.deepEqual(result.reasons, [
+      `shipment shp_2 booked at 2026-01-01T00:02:00.000Z, before the Resurrector finished at ${FINISHED_AT}`,
+    ]);
+  });
+
+  it("quarantines a DONE order missing an effect", () => {
+    const result = classified(
+      aftercare(DONE, finished({ ...charged(charge("ch_1", { status: "refunded" })), shipping: reachableEvidence("shipping", []) }), FINISHED_AT),
+    );
+    assert.equal(result.class, "QUARANTINE");
+    assert.deepEqual(result.reasons, [
+      "the order ended DONE after recovery but the evidence shows no live shipment",
+      "the order ended DONE after recovery but the evidence shows no live charge",
+    ]);
+  });
+
+  it("cannot confirm an order when a source it needs is down, unless what answered already shows a duplicate", () => {
+    const mailDown = unreachableEvidence("mail", "fetch failed (ECONNREFUSED)");
+    assert.deepEqual(aftercare(DONE, finished({ mail: mailDown, auditLog: unreachableEvidence("auditLog", "x") }), FINISHED_AT), {
+      status: "unconfirmed",
+      reasons: [`${mailDown.source} unreachable: fetch failed (ECONNREFUSED)`],
+    });
+    const shippedTwice = finished({
+      mail: mailDown,
+      shipping: reachableEvidence("shipping", [shipment("shp_1"), { ...shipment("shp_2"), created_at: LATE_AT }]),
+    });
+    const result = classified(aftercare(DONE, shippedTwice, FINISHED_AT));
+    assert.equal(result.class, "QUARANTINE");
+    assertReasons(result.reasons, [/shipment shp_2/, /mail outbox .* unreachable/]);
+  });
+
+  it("refuses evidence gathered for another order", () => {
+    assert.throws(() => aftercare({ ...DONE, id: "ord_2" }, finished(), FINISHED_AT), /cannot look again at ord_2/);
   });
 });
 

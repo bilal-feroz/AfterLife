@@ -10,11 +10,13 @@ import {
   insertOrder,
   isOrderStatus,
   listEvents,
+  listEventsSince,
   listOrdersByStatus,
   openShopDb,
   recordEvent,
   setStatus,
   takeFence,
+  takeFenceWhile,
   type NewOrder,
   type OrderStatus,
 } from "./db.ts";
@@ -193,6 +195,16 @@ describe("shop db", () => {
       assert.equal(setStatus(db, "ord_1", "DONE", { fence: 0 }), false);
       assert.equal(getOrder(db, "ord_1")?.status, "PENDING");
     });
+
+    it("refuses a write without a fence once a fence has been taken, as a late legacy worker's", () => {
+      insertOrder(db, order("ord_1"));
+      const fence = takeFence(db, "ord_1");
+      assert.equal(setStatus(db, "ord_1", "DONE", { fence }), true);
+      const before = getOrder(db, "ord_1");
+
+      assert.equal(setStatus(db, "ord_1", "FAILED"), false);
+      assert.deepEqual(getOrder(db, "ord_1"), before);
+    });
   });
 
   describe("takeFence", () => {
@@ -212,6 +224,22 @@ describe("shop db", () => {
 
     it("throws for an unknown order", () => {
       assert.throws(() => takeFence(db, "ord_missing"), /order not found: ord_missing/);
+    });
+  });
+
+  describe("takeFenceWhile", () => {
+    it("takes a new fence while the order is in the status", () => {
+      insertOrder(db, order("ord_1", { status: "PROCESSING" }));
+      assert.equal(takeFenceWhile(db, "ord_1", "PROCESSING"), 1);
+      assert.equal(takeFenceWhile(db, "ord_1", "PROCESSING"), 2);
+      assert.equal(getOrder(db, "ord_1")?.fence, 2);
+    });
+
+    it("takes nothing from an order in another status, or one that does not exist", () => {
+      insertOrder(db, order("ord_1"));
+      assert.equal(takeFenceWhile(db, "ord_1", "PROCESSING"), undefined);
+      assert.equal(getOrder(db, "ord_1")?.fence, 0);
+      assert.equal(takeFenceWhile(db, "ord_missing", "PROCESSING"), undefined);
     });
   });
 
@@ -254,6 +282,24 @@ describe("shop db", () => {
 
     it("returns an empty log for an order with no events", () => {
       assert.deepEqual(listEvents(db, "ord_missing"), []);
+    });
+
+    it("lists one kind of event across orders, from a time on", () => {
+      recordEvent(db, { orderId: "ord_1", actor: "resurrector", event: "resurrected" });
+      recordEvent(db, { orderId: "ord_2", actor: "resurrector", event: "resurrected" });
+      recordEvent(db, { orderId: "ord_2", actor: "resurrector", event: "fenced" });
+      recordEvent(db, { orderId: "ord_3", actor: "legacy-worker", event: "resurrected" });
+      recordEvent(db, { orderId: "ord_3", actor: "resurrector", event: "resurrected" });
+
+      const since = listEventsSince(db, "resurrector", "resurrected", "2026-01-01T00:00:01.000Z");
+      assert.deepEqual(
+        since.map((event) => [event.orderId, event.at]),
+        [
+          ["ord_2", "2026-01-01T00:00:01.000Z"],
+          ["ord_3", "2026-01-01T00:00:04.000Z"],
+        ],
+      );
+      assert.deepEqual(listEventsSince(db, "resurrector", "resurrected", "2026-01-02T00:00:00.000Z"), []);
     });
   });
 });

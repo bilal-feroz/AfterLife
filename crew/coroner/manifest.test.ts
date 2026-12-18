@@ -207,6 +207,37 @@ describe("renderManifestMarkdown", () => {
     assert.doesNotMatch(markdown, /\| Order \|/);
   });
 
+  it("marks an aftercare entry and counts it apart from the stuck orders", () => {
+    const manifest = buildManifest(
+      NIGHT,
+      [
+        entry("ord_1"),
+        entry("ord_late", {
+          class: "QUARANTINE",
+          reasons: ["a late worker acted after recovery: shipment shp_2 booked at x, after the Resurrector finished at y"],
+          explanation: "A late worker booked a second shipment.",
+          aftercare: { resurrectedAt: AT },
+        }),
+      ],
+      AT,
+    );
+    const lines = renderManifestMarkdown(manifest).split("\n");
+
+    assert.ok(
+      lines.includes(
+        `Written by the Coroner at ${AT}. 1 stuck order and 1 resurrected order in aftercare: RESUME 1, SAFE_EXECUTE 0, WAIT_RECHECK 0, RECONCILE 0, QUARANTINE 1.`,
+      ),
+      lines.join("\n"),
+    );
+    assert.ok(lines.includes("| ord_1 | RESUME | Order ord_1 was charged once. It resumes after the charge. |"));
+    assert.ok(lines.includes("| ord_late | QUARANTINE (aftercare) | A late worker booked a second shipment. |"));
+    assert.ok(lines.includes("## ord_late: QUARANTINE"));
+    assert.ok(
+      lines.includes(`Aftercare: the Resurrector finished this order at ${AT}, and the Coroner looked at it again.`),
+    );
+    assert.equal(lines.filter((line) => line.startsWith("Aftercare:")).length, 1, "only on the aftercare entry");
+  });
+
   it("says 1 stuck order in the singular", () => {
     assert.match(renderManifestMarkdown(buildManifest(NIGHT, [entry("ord_1")], AT)), /1 stuck order: /);
   });

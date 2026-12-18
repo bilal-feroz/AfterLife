@@ -83,7 +83,12 @@ Decisions come from this table, in order. The model never decides a class; it on
 
 ### Resurrector: never two workers on one order
 
-Before acting, the Resurrector takes a fencing token on the order row. Every write the recovered workflow makes carries the token, and a write with an older token is rejected, so a legacy worker that wakes up late can't race the recovery.
+Before acting, the Resurrector takes a fencing token on the order row. Every write the recovered workflow makes carries the token, and a write with an older token is rejected, so a legacy worker that wakes up late can't change the order or put it back in the queue.
+
+The fence protects the shop's own data, not the services. A legacy worker that is still alive when the recovery starts can still call payments or shipping, because the legacy job sends no token and checks nothing between its calls. Two things cover that gap:
+
+- **Wait it out.** The Coroner treats an order as stuck only after `DEFAULT_STUCK_AFTER_MS`, which is longer than any legacy worker can still be acting after its last write (its request timeouts and the hold cap).
+- **Aftercare.** Each sweep re-examines the orders the Resurrector finished inside the key window. A second charge that appears afterwards becomes `RECONCILE`, and any other duplicate effect becomes `QUARANTINE`, with the time it appeared. Both go into the Morning Report.
 
 ### Surgeon and Gatekeeper: the only way code changes
 

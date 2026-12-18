@@ -70,18 +70,71 @@ export function requireOrder(db: DatabaseSync, orderId: string): Order {
   return order;
 }
 
-/** Mark a PENDING order PROCESSING and record that `actor` started it. Any other order is left alone. */
-export function startProcessing(db: DatabaseSync, order: Order, actor: string): void {
+/**
+ * A driver whose fencing token is stale: someone took a newer fence on the
+ * order, so another driver owns it now. Thrown instead of writing, so the
+ * driver stops; it is never a reason to undo anything.
+ */
+export class StaleFenceError extends Error {
+  readonly orderId: string;
+  /** The token the stale driver held; 0 when it held none. */
+  readonly fence: number;
+
+  constructor(orderId: string, fence: number | undefined, action: string) {
+    const held = fence ?? 0;
+    super(`stale fence ${held} on order ${orderId}: ${action} refused, because a newer fence was taken`);
+    this.name = "StaleFenceError";
+    this.orderId = orderId;
+    this.fence = held;
+  }
+}
+
+/** Whether a driver holding `fence` (none counts as 0) still owns the order: nobody took a newer fence. */
+export function holdsFence(db: DatabaseSync, orderId: string, fence: number | undefined): boolean {
+  return (getOrder(db, orderId)?.fence ?? 0) <= (fence ?? 0);
+}
+
+/** Throw StaleFenceError, naming `action`, unless a driver holding `fence` still owns the order. */
+export function requireFence(db: DatabaseSync, orderId: string, fence: number | undefined, action: string): void {
+  if (!holdsFence(db, orderId, fence)) {
+    throw new StaleFenceError(orderId, fence, action);
+  }
+}
+
+/** Set the order's status under `fence`, or throw StaleFenceError when the shop refuses the write. */
+export function writeStatus(
+  db: DatabaseSync,
+  orderId: string,
+  status: OrderStatus,
+  fence: number | undefined,
+): void {
+  if (!setStatus(db, orderId, status, { fence })) {
+    throw new StaleFenceError(orderId, fence, `setting it ${status}`);
+  }
+}
+
+/**
+ * Mark a PENDING order PROCESSING under `fence` and record that `actor`
+ * started it. Any other order is left alone. Throws StaleFenceError when the
+ * write is refused.
+ */
+export function startProcessing(db: DatabaseSync, order: Order, actor: string, fence?: number): void {
   if (order.status !== "PENDING") {
     return;
   }
-  setStatus(db, order.id, "PROCESSING");
+  writeStatus(db, order.id, "PROCESSING", fence);
   recordEvent(db, { orderId: order.id, actor, event: "started" });
 }
 
-/** Mark the order FAILED and record why. */
-export function markFailed(db: DatabaseSync, orderId: string, actor: string, detail: string): void {
-  setStatus(db, orderId, "FAILED");
+/** Mark the order FAILED under `fence` and record why. Throws StaleFenceError when the write is refused. */
+export function markFailed(
+  db: DatabaseSync,
+  orderId: string,
+  actor: string,
+  detail: string,
+  fence?: number,
+): void {
+  writeStatus(db, orderId, "FAILED", fence);
   recordEvent(db, { orderId, actor, event: "failed", detail });
 }
 
