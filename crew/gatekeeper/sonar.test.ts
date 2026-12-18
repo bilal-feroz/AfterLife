@@ -62,7 +62,10 @@ function issuesPage(query: FakeSonarQuery): Record<string, unknown> {
       {
         key: "AY1",
         rule: "typescript:S3776",
-        impacts: [{ softwareQuality: "MAINTAINABILITY", severity: "HIGH" }],
+        impacts: [
+          { softwareQuality: "MAINTAINABILITY", severity: "HIGH" },
+          { softwareQuality: "RELIABILITY", severity: "MEDIUM" },
+        ],
         component: "component-a",
         message: "Refactor this function to reduce its Cognitive Complexity.",
       },
@@ -206,11 +209,23 @@ describe("sonar client", () => {
   it("reads every page of the pull request's new issues, sorted by file and line", async () => {
     const issues = await client.newIssues({ pullRequest: "7" });
     assert.equal(issues.length, PAGE_SIZE + 2);
-    assert.deepEqual(issues[0], { key: "AZ1", rule: "other:R1", severity: "UNKNOWN", file: "other:thing.ts", line: 3, message: "m" });
+    assert.deepEqual(issues[0], {
+      key: "AZ1",
+      rule: "other:R1",
+      severity: "UNKNOWN",
+      impacts: [],
+      file: "other:thing.ts",
+      line: 3,
+      message: "m",
+    });
     assert.deepEqual(issues[1], {
       key: "AY1",
       rule: "typescript:S3776",
       severity: "HIGH",
+      impacts: [
+        { softwareQuality: "MAINTAINABILITY", severity: "HIGH" },
+        { softwareQuality: "RELIABILITY", severity: "MEDIUM" },
+      ],
       file: "shop/a.ts",
       line: null,
       message: "Refactor this function to reduce its Cognitive Complexity.",
@@ -219,6 +234,7 @@ describe("sonar client", () => {
       key: "AX1",
       rule: "typescript:S1854",
       severity: "MAJOR",
+      impacts: [],
       file: "shop/b.ts",
       line: 1,
       message: "Remove this useless assignment on line 1.",
@@ -487,6 +503,19 @@ describe("sonar config and parsing", () => {
     assert.equal(rationaleOf({ htmlDesc: "<p>Html</p>", descriptionSections: [sections[0]] }), "Html");
     assert.equal(rationaleOf({ descriptionSections: [sections[0]] }), "Fix it");
     assert.equal(plainText("<p>a</p>\n\n<p>b &QUOT;c&quot;</p>"), 'a b "c"');
+    assert.equal(plainText('<a href="https://example.com/x?a=1&amp;b=2">link</a>'), "link");
+  });
+
+  it("keeps a stray < that opens no tag", () => {
+    assert.equal(plainText("<p>if a < b <i>then</i> stop</p>"), "if a < b then stop");
+    assert.equal(plainText("x << <b>y</b> >"), "x << y >");
+  });
+
+  it("strips tags in linear time, however many unclosed < the text holds", { timeout: 5_000 }, () => {
+    // With a tag pattern whose class can match `<`, each `<` would rescan the rest of the text: about 10^10 steps here.
+    const unclosed = "<a".repeat(100_000);
+    assert.equal(plainText(unclosed), unclosed);
+    assert.equal(plainText(`${"<".repeat(100_000)}<b>x</b>`), `${"<".repeat(100_000)} x`);
   });
 
   it("finds a rule's page on rules.sonarsource.com", () => {

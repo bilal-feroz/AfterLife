@@ -92,10 +92,16 @@ export type GateCondition = {
 
 export type QualityGate = { status: QualityGateStatus; conditions: GateCondition[] };
 
+/** One impact of an issue on a software quality, such as `{ softwareQuality: "SECURITY", severity: "HIGH" }`. */
+export type SonarImpact = { softwareQuality: string; severity: string };
+
 export type SonarIssue = {
   key: string;
   rule: string;
+  /** The legacy severity, such as `MAJOR`; else the first impact's; `UNKNOWN` when SonarQube gave neither. */
   severity: string;
+  /** Every impact SonarQube reported; empty when it reported none. */
+  impacts: SonarImpact[];
   /** The path in the repository. */
   file: string;
   line: number | null;
@@ -312,12 +318,20 @@ function fileOf(component: string, paths: ReadonlyMap<string, string>, projectKe
   return paths.get(component) ?? (component.startsWith(prefix) ? component.slice(prefix.length) : component);
 }
 
+function impactsOf(issue: Record<string, unknown>): SonarImpact[] {
+  return listOf(issue.impacts).map((impact) => ({
+    softwareQuality: text(impact.softwareQuality),
+    severity: text(impact.severity),
+  }));
+}
+
 export function parseIssues(json: Record<string, unknown>, projectKey: string): SonarIssue[] {
   const paths = componentPaths(json);
   return listOf(json.issues).map((issue) => ({
     key: text(issue.key),
     rule: text(issue.rule),
     severity: severityOf(issue),
+    impacts: impactsOf(issue),
     file: fileOf(text(issue.component), paths, projectKey),
     line: typeof issue.line === "number" ? issue.line : null,
     message: text(issue.message),
@@ -364,10 +378,15 @@ function decodeEntity(entity: string, name: string): string {
   return Object.hasOwn(ENTITIES, lower) ? ENTITIES[lower] : entity;
 }
 
-/** HTML from a rule description as one line of plain text. Entities are decoded in one pass, so `&amp;lt;` becomes `&lt;`, not `<`. */
+/**
+ * HTML from a rule description as one line of plain text. A tag is `<`, then
+ * neither `<` nor `>`, then `>`: the class can't match the `<` a search starts
+ * at, so the search runs in linear time, and a stray `<` in the text is kept.
+ * Entities are decoded in one pass, so `&amp;lt;` becomes `&lt;`, not `<`.
+ */
 export function plainText(html: string): string {
   return html
-    .replaceAll(/<[^>]*>/g, " ")
+    .replaceAll(/<[^<>]*>/g, " ")
     .replaceAll(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, decodeEntity)
     .replaceAll(/\s+/g, " ")
     .trim();
