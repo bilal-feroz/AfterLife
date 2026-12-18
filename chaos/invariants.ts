@@ -1,4 +1,4 @@
-// The six invariants from docs/ARCHITECTURE.md, checked against one order's
+// The seven invariants from docs/ARCHITECTURE.md, checked against one order's
 // snapshot. Every check is a pure function of the snapshot, and every result
 // says in plain words what it saw, so a red result can be read without a
 // debugger.
@@ -10,6 +10,7 @@ import type { Snapshot } from "./snapshot.ts";
 /** The invariants, in the order `checkInvariants` reports them. */
 export const INVARIANT_NAMES = [
   "charge-at-most-once",
+  "ship-at-most-once",
   "paid-implies-reserved",
   "shipped-implies-paid",
   "email-implies-shipped",
@@ -75,6 +76,21 @@ export function chargeAtMostOnce(snapshot: Snapshot): InvariantResult {
     name,
     ok: live.length === 1,
     detail: `${phrase(tally(live.length, "live charge"))}: ${ids}${note}`,
+  };
+}
+
+/** No order has more than one live (not cancelled) shipment. */
+export function shipAtMostOnce(snapshot: Snapshot): InvariantResult {
+  const name = "ship-at-most-once";
+  const live = liveShipments(snapshot);
+  if (live.length === 0) {
+    return { name, ok: true, detail: "no live shipment" };
+  }
+  const ids = live.map((shipment) => shipment.id).join(", ");
+  return {
+    name,
+    ok: live.length === 1,
+    detail: `${phrase(tally(live.length, "live shipment"))}: ${ids}`,
   };
 }
 
@@ -159,6 +175,7 @@ export function stockConserved(snapshot: Snapshot): InvariantResult {
 
 const CHECKS: readonly ((snapshot: Snapshot) => InvariantResult)[] = [
   chargeAtMostOnce,
+  shipAtMostOnce,
   paidImpliesReserved,
   shippedImpliesPaid,
   emailImpliesShipped,
@@ -166,7 +183,7 @@ const CHECKS: readonly ((snapshot: Snapshot) => InvariantResult)[] = [
   stockConserved,
 ];
 
-/** Check all six invariants, in the order of INVARIANT_NAMES. */
+/** Check every invariant, in the order of INVARIANT_NAMES. */
 export function checkInvariants(snapshot: Snapshot): InvariantResult[] {
   return CHECKS.map((check) => check(snapshot));
 }

@@ -76,6 +76,18 @@ function onceMore(done: Counts): Counts {
   };
 }
 
+/**
+ * What the legacy rerun breaks: it reserves stock again every time, and
+ * charges and ships again whatever the killed run had already charged or shipped.
+ */
+function brokenByRerun(done: Counts): string[] {
+  return [
+    ...(done.charges > 0 ? ["charge-at-most-once"] : []),
+    ...(done.shipments > 0 ? ["ship-at-most-once"] : []),
+    "stock-conserved",
+  ];
+}
+
 function planAt(point: CrashPointName): CrashPlan {
   return { jobId: "legacy", point, seed: 1 };
 }
@@ -198,8 +210,7 @@ describe("runWithCrash", () => {
 
       assert.equal(result.snapshot.order?.status, "DONE");
       assert.deepEqual(counts(result.snapshot), onceMore(DONE_AT[point]));
-      const broken = DONE_AT[point].charges > 0 ? ["charge-at-most-once", "stock-conserved"] : ["stock-conserved"];
-      assert.deepEqual(brokenInvariants(checkInvariants(result.snapshot)), broken);
+      assert.deepEqual(brokenInvariants(checkInvariants(result.snapshot)), brokenByRerun(DONE_AT[point]));
 
       const killed = logs.find((entry) => entry.event === "crash_killed");
       assert.equal(logs[0]?.event, "crash_planned");

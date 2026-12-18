@@ -100,14 +100,16 @@ function check(snapshot: Snapshot, name: InvariantName): InvariantResult {
 }
 
 describe("checkInvariants", () => {
-  it("passes a finished order, reporting all six in order", () => {
+  it("passes a finished order, reporting all seven in order", () => {
     const results = checkInvariants(doneSnapshot());
     assert.deepEqual(
       results.map((result) => result.name),
       [...INVARIANT_NAMES],
     );
+    assert.equal(results.length, 7);
     assert.deepEqual(results, [
       { name: "charge-at-most-once", ok: true, detail: "1 live charge: ch_1" },
+      { name: "ship-at-most-once", ok: true, detail: "1 live shipment: shp_1" },
       { name: "paid-implies-reserved", ok: true, detail: "1 live charge and 1 live reservation" },
       { name: "shipped-implies-paid", ok: true, detail: "1 live shipment and 1 live charge" },
       { name: "email-implies-shipped", ok: true, detail: "1 email and 1 live shipment" },
@@ -132,8 +134,8 @@ describe("checkInvariants", () => {
     const results = checkInvariants(untouched);
     assert.deepEqual(brokenInvariants(results), ["no-lost-orders"]);
     assert.deepEqual(
-      results.map((result) => result.detail).slice(0, 4),
-      ["no live charge", "no live charge", "no live shipment", "no email"],
+      results.map((result) => result.detail).slice(0, 5),
+      ["no live charge", "no live shipment", "no live charge", "no live shipment", "no email"],
     );
   });
 });
@@ -162,6 +164,37 @@ describe("charge-at-most-once", () => {
       name: "charge-at-most-once",
       ok: false,
       detail: "2 live charges: ch_1, ch_9 (1 untagged, matched by customer and amount)",
+    });
+  });
+});
+
+describe("ship-at-most-once", () => {
+  it("breaks on a second live shipment, naming both", () => {
+    const twice = doneSnapshot({ shipments: [shipment("shp_1"), shipment("shp_2")] });
+    assert.deepEqual(check(twice, "ship-at-most-once"), {
+      name: "ship-at-most-once",
+      ok: false,
+      detail: "2 live shipments: shp_1, shp_2",
+    });
+  });
+
+  it("holds when the extra shipment was cancelled", () => {
+    const cancelled = doneSnapshot({
+      shipments: [shipment("shp_1", { status: "cancelled", cancelled_at: T }), shipment("shp_2")],
+    });
+    assert.deepEqual(check(cancelled, "ship-at-most-once"), {
+      name: "ship-at-most-once",
+      ok: true,
+      detail: "1 live shipment: shp_2",
+    });
+  });
+
+  it("holds with no live shipment at all", () => {
+    const none = doneSnapshot({ shipments: [shipment("shp_1", { status: "cancelled", cancelled_at: T })] });
+    assert.deepEqual(check(none, "ship-at-most-once"), {
+      name: "ship-at-most-once",
+      ok: true,
+      detail: "no live shipment",
     });
   });
 });
@@ -298,7 +331,7 @@ describe("invariants on a real run of the legacy job", () => {
     assert.equal((await fulfilOrderLegacy(ctx, "ord_1")).status, "DONE");
     const results = checkInvariants(await takeSnapshot("ord_1", fixture.db, fixture.clients));
     assert.deepEqual(brokenInvariants(results), [], JSON.stringify(results));
-    assert.equal(results.length, 6);
+    assert.equal(results.length, INVARIANT_NAMES.length);
   });
 
   it("a run that fails after the charge leaves an order FAILED without compensation", async () => {
