@@ -2,6 +2,11 @@
 // minutes) it runs a sweep-and-resurrect cycle, and once per night window
 // (from NIGHT_AT, `HH:MM` UTC, default 02:00) it runs the full night.
 //
+// Each run names its night by crew/night-window.ts: the night run at NIGHT_AT
+// on date N is the night N, and a sweep cycle belongs to the night whose run
+// comes next after it, so the Morning Report of N counts every cycle of the
+// shift that just ended.
+//
 // It is built on Omega's durable task scheduling: each tick plans an
 // `interval` schedule for the sweep cycle and a `daily` one for the night with
 // runDueOmegaDurableTaskSchedules, and queues each due run through a queue port
@@ -26,6 +31,7 @@ import {
 import { requirePositiveInteger, systemLoopClock, type LoopClock } from "../chaos/loop.ts";
 import { errorMessage, logLine, type Logger } from "../services/kit/http.ts";
 import { isMainModule, readInteger, readText, type Env } from "../services/kit/service.ts";
+import { DAY_MS, DEFAULT_NIGHT_AT, NIGHT_AT_ENV, parseNightAt, requireNightOfTime } from "./night-window.ts";
 import { runNightFromEnv, runSweepCycleFromEnv } from "./run-night.ts";
 import { CREW_STATE_DIR } from "./surgeon/git.ts";
 import { isObject, writeFileAtomic } from "./surgeon/support.ts";
@@ -38,13 +44,11 @@ export const DEFAULT_SWEEP_EVERY_MS = 30 * 60_000;
 /** How often the scheduler looks for due work. */
 export const TICK_ENV = "SCHEDULER_TICK_MS";
 export const DEFAULT_TICK_MS = 60_000;
-/** When the night window opens each day, `HH:MM` in UTC. */
-export const NIGHT_AT_ENV = "NIGHT_AT";
-export const DEFAULT_NIGHT_AT = "02:00";
+/** NIGHT_AT and its parsing live in crew/night-window.ts, with the rule that names a moment's night. */
+export { DAY_MS, DEFAULT_NIGHT_AT, NIGHT_AT_ENV, parseNightAt };
 
 export const SWEEP_SCHEDULE_ID = "sweep-cycle";
 export const NIGHT_SCHEDULE_ID = "night";
-export const DAY_MS = 24 * 60 * 60_000;
 /** A task that fails this many times is given up on and marked failed. */
 export const MAX_TASK_ATTEMPTS = 3;
 /** Finished tasks older than this are dropped from the state; their keys can never come back. */
@@ -101,17 +105,6 @@ export type TickReport = { at: string; receipt: OmegaDurableTaskDueRunReceipt; r
 // ---------------------------------------------------------------------------
 // Settings
 
-/** `HH:MM` (UTC) as milliseconds after midnight. Anything else throws. */
-export function parseNightAt(text: string): number {
-  const match = /^(\d{2}):(\d{2})$/.exec(text.trim());
-  const hours = Number(match?.[1]);
-  const minutes = Number(match?.[2]);
-  if (match === null || hours > 23 || minutes > 59) {
-    throw new RangeError(`${NIGHT_AT_ENV} must be HH:MM in UTC, such as 02:00, got ${text}`);
-  }
-  return (hours * 60 + minutes) * 60_000;
-}
-
 /** Settings from SWEEP_EVERY_MS, SCHEDULER_TICK_MS and NIGHT_AT. */
 export function schedulerConfigFromEnv(env: Env): SchedulerConfig {
   return {
@@ -163,7 +156,7 @@ export function lastQueuedAt(state: SchedulerState, scheduleId: string): string 
  * before the latest one, so it is due from the window's start until the next,
  * and every plan in that time names the same epoch: the key the queue port
  * refuses after the first. The sweep cycle runs every `sweepEveryMs` from the
- * last time it was queued.
+ * last time it was queued, for the night whose run comes next (nightOfTime).
  */
 export function schedulesAt(state: SchedulerState, nowMs: number, config: SchedulerConfig): OmegaDurableTaskSchedule[] {
   const window = windowStart(nowMs, config.nightAtMs);
@@ -183,7 +176,7 @@ export function schedulesAt(state: SchedulerState, nowMs: number, config: Schedu
       cadence: "interval",
       intervalMs: config.sweepEveryMs,
       ...(lastSweep === undefined ? {} : { lastRunAt: lastSweep }),
-      metadata: { night: nightOfMs(nowMs) },
+      metadata: { night: requireNightOfTime(nowMs, config.nightAtMs) },
     },
   ];
 }

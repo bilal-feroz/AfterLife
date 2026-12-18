@@ -9,9 +9,10 @@ import type {
   JobAutopsy,
   NightFacts,
   NightMode,
+  OutageOutcomes,
   Problem,
   PurgatoryOrder,
-  ResurrectionFacts,
+  ResurrectionTotals,
   SurgeryFacts,
   SurgeryStatus,
   TimeOfDeath,
@@ -77,11 +78,25 @@ function withoutFullStop(text: string): string {
   return trimmed;
 }
 
+/** `: 3 killed a legacy worker mid-job, 1 missed (the order finished first)`, or nothing without outages. */
+function outcomesText(outages: number, outcomes: OutageOutcomes | undefined): string {
+  if (outages === 0 || outcomes === undefined) {
+    return "";
+  }
+  const parts = [
+    outcomes.killed > 0 ? `${outcomes.killed} killed a legacy worker mid-job` : "",
+    outcomes.missed > 0 ? `${outcomes.missed} missed (the order finished first)` : "",
+    outcomes.failed > 0 ? `${outcomes.failed} failed` : "",
+    outcomes.unknown > 0 ? `${outcomes.unknown} left no outcome in the log` : "",
+  ].filter((part) => part !== "");
+  return parts.length === 0 ? "" : `: ${parts.join(", ")}`;
+}
+
 function timeOfDeathLines(time: TimeOfDeath, timeZone: string): Line[] {
   if (time.outages === null || time.workersDied === null) {
     return [p("Time of death unknown: the night-shift log could not be read. See what went wrong.")];
   }
-  const outages = plural(time.outages, "outage", "outages");
+  const outages = `${plural(time.outages, "outage", "outages")}${outcomesText(time.outages, time.outcomes)}`;
   const toll = p(`${outages}; ${plural(time.workersDied, "worker", "workers")} died on the table.`);
   if (time.startedAt === null || time.endedAt === null) {
     return [p("The night-shift log has no lines for this night, so the hours are unknown."), toll];
@@ -99,14 +114,27 @@ function classCounts(byClass: Readonly<Record<string, number>>): string {
     .join(", ");
 }
 
-function resurrectedLines(summary: ResurrectionFacts | null): Line[] {
+/** `: 4 by the 12 sweeps during the shift, 1 by the night's own sweep`, when sweeps ran during the shift. */
+function whoBroughtBack(parts: ResurrectionTotals["parts"]): string {
+  if (parts === undefined) {
+    return "";
+  }
+  const sweeps = parts.cycleCount === 1 ? "the sweep" : `the ${parts.cycleCount} sweeps`;
+  const own =
+    parts.ownSweep === null
+      ? "and the night's own sweep left no summary"
+      : `${parts.ownSweep.resurrected} by the night's own sweep`;
+  return `: ${parts.cycles.resurrected} by ${sweeps} during the shift, ${own}`;
+}
+
+function resurrectedLines(summary: ResurrectionTotals | null): Line[] {
   if (summary === null) {
     return [p("The Resurrector left no summary, and the coroner does not guess who came back.")];
   }
   const classes = classCounts(summary.byClass);
   const byClass = classes === "" ? "" : ` (${classes})`;
   const lines = [
-    p(`${plural(summary.resurrected, "order", "orders")} brought back${byClass}.`),
+    p(`${plural(summary.resurrected, "order", "orders")} brought back${byClass}${whoBroughtBack(summary.parts)}.`),
     p(`Money protected: ${dollars(summary.moneyProtectedCents)} in duplicate charges that never happened.`),
   ];
   if (summary.skipped > 0) {
@@ -120,7 +148,7 @@ function purgatoryLine(order: PurgatoryOrder): Line {
   return li(` (${order.class}): ${evidence}. To do: ${withoutFullStop(order.check)}.`, order.orderId);
 }
 
-function purgatoryLines(orders: readonly PurgatoryOrder[] | null, summary: ResurrectionFacts | null): Line[] {
+function purgatoryLines(orders: readonly PurgatoryOrder[] | null, summary: ResurrectionTotals | null): Line[] {
   const lines = (orders ?? []).map(purgatoryLine);
   const dead = summary?.deadLettered ?? 0;
   if (dead > 0) {
@@ -206,11 +234,35 @@ function autopsyLines(autopsy: AutopsyFacts | null): Line[] {
   ];
 }
 
+/** `03:29 to 03:31 IST`: the first time without its zone when both are in the same one. */
+export function timeSpan(first: string, last: string, timeZone: string): string {
+  const from = clockTime(first, timeZone);
+  const to = clockTime(last, timeZone);
+  const zone = (time: string): string => time.slice(time.indexOf(" ") + 1);
+  const sameZone = from.includes(" ") && zone(from) === zone(to);
+  return `${sameZone ? from.slice(0, from.indexOf(" ")) : from} to ${to}`;
+}
+
+/** `**services** died 7 times, 03:29 to 03:31 IST: Error: listen EACCES`, or `died once, at 03:29 IST: ...`. */
+function repeatedLine(problem: Problem, repeated: NonNullable<Problem["repeated"]>, timeZone: string): Line {
+  if (problem.at === null) {
+    return li(` ${repeated.verb} ${plural(repeated.count, "time", "times")}: ${problem.what}`, problem.who);
+  }
+  const when =
+    repeated.count === 1
+      ? `once, at ${clockTime(problem.at, timeZone)}`
+      : `${repeated.count} times, ${timeSpan(problem.at, repeated.lastAt, timeZone)}`;
+  return li(` ${repeated.verb} ${when}: ${problem.what}`, problem.who);
+}
+
 function wentWrongLines(problems: readonly Problem[], timeZone: string): Line[] {
   if (problems.length === 0) {
     return [p("Nothing failed, timed out or was retried. Suspicious, but true.")];
   }
   return problems.map((problem) => {
+    if (problem.repeated !== undefined) {
+      return repeatedLine(problem, problem.repeated, timeZone);
+    }
     const who = problem.at === null ? problem.who : `${clockTime(problem.at, timeZone)} ${problem.who}`;
     return li(`: ${problem.what}`, who);
   });
@@ -249,7 +301,7 @@ function shortTime(time: TimeOfDeath): string {
   return `${plural(time.outages, "outage", "outages")}, ${plural(time.workersDied, "worker", "workers")} dead.`;
 }
 
-function shortResurrected(summary: ResurrectionFacts | null): string {
+function shortResurrected(summary: ResurrectionTotals | null): string {
   if (summary === null) {
     return "Resurrected: no summary.";
   }

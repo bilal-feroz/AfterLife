@@ -13,6 +13,7 @@ node_modules/
 *.db-wal
 *.db-shm
 tmp/
+runs/
 
 # build and test output
 dist/

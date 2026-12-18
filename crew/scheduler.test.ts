@@ -116,6 +116,9 @@ describe("the schedules", () => {
     assert.equal(sweep.cadence, "interval");
     assert.equal(sweep.intervalMs, CONFIG.sweepEveryMs);
     assert.equal(sweep.lastRunAt, undefined);
+    assert.deepEqual(sweep.metadata, { night: "2026-12-20" }, "a sweep after 02:00 belongs to the next night");
+    const [, early] = schedulesAt({ tasks: [] }, at0130, CONFIG);
+    assert.deepEqual(early.metadata, { night: "2026-12-19" }, "a sweep before 02:00 belongs to tonight");
   });
 
   it("takes the sweep's last run from the latest time it was queued, by instant, not by text", () => {
@@ -216,12 +219,13 @@ describe("runScheduler", () => {
         logs.push(entry);
       },
     });
+    // Sweeps after 02:00 on Dec 19 belong to the night of Dec 20, whose run comes next.
     assert.deepEqual(calls, [
       "night 2026-12-18",
       "sweep 2026-12-19",
       "night 2026-12-19",
-      "sweep 2026-12-19",
-      "sweep 2026-12-19",
+      "sweep 2026-12-20",
+      "sweep 2026-12-20",
     ]);
     assert.ok(store.state().tasks.every((task) => task.status === "done"));
     assert.equal(logs.filter((entry) => entry.event === "tick").length, 9);
@@ -276,7 +280,7 @@ describe("runScheduler", () => {
       second.ran.map((ran) => [ran.scheduleId, ran.status]),
       [[NIGHT_SCHEDULE_ID, "done"]],
     );
-    assert.deepEqual(calls, ["night 2026-12-19", "sweep 2026-12-19", "night 2026-12-19"]);
+    assert.deepEqual(calls, ["night 2026-12-19", "sweep 2026-12-20", "night 2026-12-19"]);
 
     const failing = memoryStore();
     const failingCalls: string[] = [];

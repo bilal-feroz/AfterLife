@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkResurrection } from "../clerk/facts.ts";
 import { summarize, type JobReport } from "./drain.ts";
-import { resurrectedByClass, resurrectionFactsOf, resurrectionFactsPath, writeResurrectionFacts } from "./summary.ts";
+import {
+  resurrectedByClass,
+  resurrectionFactsOf,
+  resurrectionFactsPath,
+  resurrectionOrdersOf,
+  writeResurrectionFacts,
+} from "./summary.ts";
 
 const NIGHT = "2026-12-19";
 
@@ -33,7 +39,31 @@ describe("the Resurrector's summary for the Night Clerk", () => {
       failed: 1,
       deadLettered: 1,
       moneyProtectedCents: 14_997,
+      orders: { resurrected: ["a", "b", "c"], skipped: ["d", "e"], failed: ["f"], deadLettered: ["g"] },
     });
+  });
+
+  it("counts each order once, however many times its job ran in the drain", () => {
+    const retried = [
+      report({ orderId: "f", class: "SAFE_EXECUTE", outcome: "failed", attempts: 1, error: "payments is down" }),
+      report({ orderId: "f", class: "SAFE_EXECUTE", outcome: "failed", attempts: 2, error: "payments is down" }),
+      report({ orderId: "f", class: "SAFE_EXECUTE", outcome: "quarantined", attempts: 3, error: "payments is down" }),
+      report({ orderId: "d", class: "WAIT_RECHECK", outcome: "skipped" }),
+      report({ orderId: "d", class: "WAIT_RECHECK", outcome: "skipped" }),
+    ];
+    const facts = resurrectionFactsOf(summarize(retried));
+    assert.equal(summarize(retried).failed, 2, "the drain counts runs");
+    assert.deepEqual(
+      [facts.skipped, facts.failed, facts.deadLettered],
+      [1, 1, 1],
+      "the facts count orders",
+    );
+    assert.deepEqual(facts.orders, { resurrected: [], skipped: ["d"], failed: ["f"], deadLettered: ["f"] });
+    assert.deepEqual(
+      resurrectionOrdersOf({ reports: [report({ orderId: "w", outcome: "skipped" }), report({ orderId: "w", class: "RESUME", outcome: "resurrected" })] }),
+      { resurrected: ["w"], skipped: [], failed: [], deadLettered: [] },
+      "an order brought back is not also left alone",
+    );
   });
 
   it("counts only the classes of resurrected jobs", () => {
@@ -45,6 +75,7 @@ describe("the Resurrector's summary for the Night Clerk", () => {
       failed: 0,
       deadLettered: 0,
       moneyProtectedCents: 0,
+      orders: { resurrected: [], skipped: [], failed: [], deadLettered: [] },
     });
   });
 
