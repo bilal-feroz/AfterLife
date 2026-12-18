@@ -53,7 +53,59 @@ Each red round's fix prompt was written by the Gatekeeper's own code and sent un
 - the crash harness, the crash matrix, steady traffic and real outages;
 - the Coroner, the Resurrector, the Surgeon, the Gatekeeper and the Night Clerk.
 
-In progress: the night workflow that runs the six agents in order and survives being killed between any two steps, `night-shift.ts`, and the pull-the-plug drill.
+The night workflow runs the six agents in order and picks up again from its last checkpoint after a kill. `night-shift.ts` runs the shop, its outages and the crew all night, and `pull-the-plug.ts` lets you kill the crew yourself (below).
+
+## Pull the plug yourself
+
+You need Node.js 22.18 or later and git. From a checkout:
+
+```sh
+npm ci
+node pull-the-plug.ts
+node night-shift.ts
+```
+
+**`npm ci`** installs the pinned packages. No keys or accounts are needed for the rest.
+
+**`node pull-the-plug.ts`** runs the drill, keyless, in about three minutes (most of it is the crash matrix). It never touches your checkout or its `.afterlife` state. It clones the checkout (its committed HEAD) into a new folder under your OS temp folder, links the clone's `node_modules` to yours, and removes the clone's `origin`. Then it runs everything in the clone. It prints, in order:
+
+- the clone's path and commit, and the services' URLs (free ports);
+- the stuck orders it left. Each comes from a real outage: `chaos/outage.ts` starts a real legacy worker and SIGKILLs it mid-job at a crash point. Each line names the crash point and the plan hash. No row is written by hand;
+- the crew's pid, while it waits for the keyless night (`crew/run-night.ts`) to be inside `probe`;
+- the last lines of `runs/night-shift.log` before the kill, then a `>>>` line for the SIGKILL, which goes to the crew's whole process tree (`taskkill /T /F` on Windows);
+- the first lines after the restart, and the resume line, `picked up again from step 3 of 6`;
+- a table of each step's started and finished lines in `runs/night-shift.jsonl` and its checkpoints in `.afterlife/night/<night>/checkpoints.jsonl`. Every step reads 1, 1, 1, except the killed one, which started twice;
+- each stuck order after the night: its status, and how many of the seven invariants hold;
+- `PASS` or `FAIL`, one line per check, and where the clone is.
+
+It exits 0 only when the night finished, the killed step ran again, every step before it ran once, no finished step ran twice, and every invariant holds on the resurrected orders. The modules' JSON log lines go to stderr (`node pull-the-plug.ts 2> drill.jsonl` keeps the screen to the report).
+
+Options:
+
+- `--step <sweep|resurrect|probe|operate|gate|report>` (default `probe`)
+- `--stuck <n>` stuck orders (default 3)
+- `--night YYYY-MM-DD` (default today, UTC)
+- `--clean` deletes the clone at the end
+
+`MATRIX_POINTS=after-charge` makes the crash matrix, and so the drill, much shorter (PowerShell: `$env:MATRIX_POINTS='after-charge'; node pull-the-plug.ts`).
+
+The kill lands as soon as the step's `started` line is in the log. On a small shop, `sweep`, `resurrect` and `report` can be over in milliseconds. If one finishes before the kill lands, the drill says where the kill landed and exits 1. `--stuck 10` gives the sweep and the resurrection more to do.
+
+Without `--clean` the clone is kept for inspection, with its night log and its Morning Report. Its `node_modules` is a link to your checkout's, so delete it with `--clean` next time, or remove that link before you delete the folder. Windows PowerShell 5.1's `Remove-Item -Recurse` can follow a junction.
+
+**`node night-shift.ts`** runs the whole night on this machine until you press Ctrl+C. It starts four child processes that share one shop database (`SHOP_DB`, default `.afterlife/shop.db`):
+
+- the services, on ports 4100 to 4103 (`SERVICES_BASE_PORT`);
+- the traffic: 4 orders a minute (`ORDERS_PER_MINUTE`) and the legacy workers;
+- the outage generator: one outage about every 45 minutes (`OUTAGE_EVERY_MS`; 300000 gives one about every 5 minutes);
+- the crew's scheduler: the sweep-and-resurrect cycle every 30 minutes (`SWEEP_EVERY_MS`), and the full night once per night window (`NIGHT_AT`, default 02:00 UTC). A night not yet run for the current window starts at once.
+
+The crew is keyless unless `AFTERLIFE_LIVE=1`. Night-shift prints one JSON line, `night_shift_started`, with the mode and where every log is:
+
+- `runs/night-shift.log` and `runs/night-shift.jsonl`: the night's log. It holds the crew's steps, every outage (role `chaos`, with the order id, plan hash and crash point) and every death and restart of a child (role `night-shift`);
+- `runs/services.log`, `runs/traffic.log`, `runs/outage.log` and `runs/crew.log`: each child's stdout and stderr, appended, so nothing is lost.
+
+After that it prints a JSON line each time a child starts, dies or is restarted. A child that dies is started again after 1 second, doubled for each quick death in a row, up to 60 seconds (`NIGHT_SHIFT_RESTART_MS`, `NIGHT_SHIFT_RESTART_CAP_MS`). A crew killed mid-night resumes from its last checkpoint. Ctrl+C stops the children in reverse order, the services last. Each child gets `NIGHT_SHIFT_STOP_GRACE_MS` (default 10 seconds) and is then killed together with whatever it started. A second Ctrl+C kills them at once. After an hour, `runs/` holds the outages and the stuck orders they left, the crew's recoveries, and `morning/` holds the Morning Report.
 
 ## The crew
 
