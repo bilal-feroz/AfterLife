@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T18:36:07.769Z",
+  "generatedAt": "2026-12-18T18:47:22.497Z",
   "jobs": [
     "legacy",
     "naive-omega",
@@ -22,7 +22,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_E7iqh70TXSNO"
+          "detail": "1 live charge: ch_T73nJ4UmzIEq"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_BNHEyw5cEi05"
         },
         {
           "name": "paid-implies-reserved",
@@ -52,7 +57,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "naive-omega",
@@ -61,7 +67,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_8I9sGLBd5z39"
+          "detail": "1 live charge: ch_peqDfnuOV5iu"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_zC5EyQtIOz71"
         },
         {
           "name": "paid-implies-reserved",
@@ -91,7 +102,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "afterlife-omega",
@@ -100,7 +112,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_LrOisWmOk494"
+          "detail": "1 live charge: ch_HGPYd1YY9ziu"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_UXIyqm4W7vcX"
         },
         {
           "name": "paid-implies-reserved",
@@ -130,7 +147,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "legacy",
@@ -139,7 +157,12 @@
         {
           "name": "charge-at-most-once",
           "ok": false,
-          "detail": "2 live charges: ch_KQn4Uuqr1cDf, ch_LZlajrxZdWv7"
+          "detail": "2 live charges: ch_y1VImmPS8XZ0, ch_wVRA27t4U0aj"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_7GMiYXWlXiop"
         },
         {
           "name": "paid-implies-reserved",
@@ -169,7 +192,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 9998
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 0
     },
     {
       "job": "naive-omega",
@@ -178,7 +202,12 @@
         {
           "name": "charge-at-most-once",
           "ok": false,
-          "detail": "2 live charges: ch_rSnLyCpw9mFQ, ch_jRlCzXHxv6nJ"
+          "detail": "2 live charges: ch_5WDzYEwYDpGE, ch_zP8flbHS2zja"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_JIwpg65nqNIc"
         },
         {
           "name": "paid-implies-reserved",
@@ -208,7 +237,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 9998
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 0
     },
     {
       "job": "afterlife-omega",
@@ -217,7 +247,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_0ND8TwPm1W6H"
+          "detail": "1 live charge: ch_xRrxHyh3B3Yz"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_Vn9wgVJqvRrK"
         },
         {
           "name": "paid-implies-reserved",
@@ -247,7 +282,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "legacy",
@@ -256,7 +292,12 @@
         {
           "name": "charge-at-most-once",
           "ok": false,
-          "detail": "2 live charges: ch_Q9Ol1Mf9HIeS, ch_kt4K6yStbtat"
+          "detail": "2 live charges: ch_uj2VMcBF35mk, ch_wVrLh280rQi3"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_1fy14F9x6ub7"
         },
         {
           "name": "paid-implies-reserved",
@@ -286,7 +327,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 9998
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 0
     },
     {
       "job": "naive-omega",
@@ -295,7 +337,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_uKovv6GsUbmf"
+          "detail": "1 live charge: ch_0rtvpr0gO4Bc"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_cBJ3VvnUZxDs"
         },
         {
           "name": "paid-implies-reserved",
@@ -325,7 +372,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "afterlife-omega",
@@ -334,7 +382,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_whqV9y0oGX0V"
+          "detail": "1 live charge: ch_rP0MYCNAFr7C"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_xoELA1WaNuOo"
         },
         {
           "name": "paid-implies-reserved",
@@ -364,7 +417,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "legacy",
@@ -373,7 +427,12 @@
         {
           "name": "charge-at-most-once",
           "ok": false,
-          "detail": "2 live charges: ch_eldJjuz42gik, ch_diYdP2fXmkhp"
+          "detail": "2 live charges: ch_JydooWFVQwTq, ch_pMWQLyAbvKV9"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_c0pH0v6Pgxdp, shp_gMfS8CT6nDaT"
         },
         {
           "name": "paid-implies-reserved",
@@ -403,7 +462,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 9998
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
     },
     {
       "job": "naive-omega",
@@ -412,7 +472,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_f3jpUN9ro77B"
+          "detail": "1 live charge: ch_lCd1gwseqllt"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_yOu06eUwKdZo, shp_iLnzBW8sRtMK"
         },
         {
           "name": "paid-implies-reserved",
@@ -440,9 +505,10 @@
           "detail": "SKU-LAMP: 970 available + 30 reserved, 1000 at the start; the order holds 2 and needs 2"
         }
       ],
-      "ok": true,
+      "ok": false,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 1
     },
     {
       "job": "afterlife-omega",
@@ -451,7 +517,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_OB0n8VIimdeU"
+          "detail": "1 live charge: ch_zh02OpCibXpk"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_A80CuJzwLBdn"
         },
         {
           "name": "paid-implies-reserved",
@@ -481,7 +552,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "legacy",
@@ -490,7 +562,12 @@
         {
           "name": "charge-at-most-once",
           "ok": false,
-          "detail": "2 live charges: ch_G2kWIDNPxyTX, ch_u1bRSlsxO2w1"
+          "detail": "2 live charges: ch_J7v6YpNPWoOp, ch_K2WnlsAeZTGf"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_akjw30GHOn1u, shp_A7ovvxIoZfSE"
         },
         {
           "name": "paid-implies-reserved",
@@ -520,7 +597,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 9998
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
     },
     {
       "job": "naive-omega",
@@ -529,7 +607,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_Jn3RjNJL9dqs"
+          "detail": "1 live charge: ch_Gogged6eORYA"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_jJ7tXqjh4wBC"
         },
         {
           "name": "paid-implies-reserved",
@@ -559,7 +642,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "afterlife-omega",
@@ -568,7 +652,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_WosHOoZxVRWb"
+          "detail": "1 live charge: ch_LRJlCmkD0quE"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_15kEG6l09mSd"
         },
         {
           "name": "paid-implies-reserved",
@@ -598,7 +687,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "legacy",
@@ -607,7 +697,12 @@
         {
           "name": "charge-at-most-once",
           "ok": false,
-          "detail": "2 live charges: ch_wOEZmbew8frJ, ch_bkhqaEQ6hdzv"
+          "detail": "2 live charges: ch_jQWYrPRGP8dP, ch_MIMIOtL3BhDE"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_nv7vPgyougGU, shp_rg84o7Y3mAVV"
         },
         {
           "name": "paid-implies-reserved",
@@ -637,7 +732,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 9998
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
     },
     {
       "job": "naive-omega",
@@ -646,7 +742,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_CcmUXQpmfHg5"
+          "detail": "1 live charge: ch_E6B9DYJWiJ5I"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_Da3EYqqAuzwN"
         },
         {
           "name": "paid-implies-reserved",
@@ -676,7 +777,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "afterlife-omega",
@@ -685,7 +787,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_2g1KiVBP0ZAj"
+          "detail": "1 live charge: ch_hS5iRsdFr1Mj"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_oscqDuWIu1gO"
         },
         {
           "name": "paid-implies-reserved",
@@ -715,7 +822,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "legacy",
@@ -724,7 +832,12 @@
         {
           "name": "charge-at-most-once",
           "ok": false,
-          "detail": "2 live charges: ch_iIgc6znXa82e, ch_sSeBEx8JbEkA"
+          "detail": "2 live charges: ch_4FmhD4efe16S, ch_XFSeZbCqnBGl"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_Ua9tMflKoGWH, shp_RooNWOVnNDs0"
         },
         {
           "name": "paid-implies-reserved",
@@ -754,7 +867,8 @@
       ],
       "ok": false,
       "killed": true,
-      "duplicateChargeCents": 9998
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
     },
     {
       "job": "naive-omega",
@@ -763,7 +877,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_5Z2y6sBW90hN"
+          "detail": "1 live charge: ch_iYjhfIORSwR9"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_Y7A1tMkA1QZS"
         },
         {
           "name": "paid-implies-reserved",
@@ -793,7 +912,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     },
     {
       "job": "afterlife-omega",
@@ -802,7 +922,12 @@
         {
           "name": "charge-at-most-once",
           "ok": true,
-          "detail": "1 live charge: ch_C962juykkqyl"
+          "detail": "1 live charge: ch_WWlrUfOfSC8r"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_jT8SW0eQRTD7"
         },
         {
           "name": "paid-implies-reserved",
@@ -832,7 +957,8 @@
       ],
       "ok": true,
       "killed": true,
-      "duplicateChargeCents": 0
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
     }
   ],
   "duplicateChargeCents": {
@@ -840,5 +966,11 @@
     "naive-omega": 9998,
     "afterlife-omega": 0
   },
-  "totalDuplicateChargeCents": 69986
+  "totalDuplicateChargeCents": 69986,
+  "duplicateShipments": {
+    "legacy": 4,
+    "naive-omega": 1,
+    "afterlife-omega": 0
+  },
+  "totalDuplicateShipments": 5
 }
