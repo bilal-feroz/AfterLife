@@ -11,13 +11,14 @@ import { join } from "node:path";
 import type { Manifest } from "../coroner/manifest.ts";
 import { DEFAULT_NIGHT_AT_MS } from "../night-window.ts";
 import {
-  addResurrections,
   checkCycleRecord,
+  combineResurrections,
   cyclesFileName,
   deathProblems,
   doublePickedProblems,
   factDirs,
   gatherFacts,
+  isListedProblem,
   outageOutcomesOf,
   parseCycleLog,
   purgatoryWithCycles,
@@ -75,6 +76,7 @@ function shiftLines(): Record<string, unknown>[] {
       message: "the outage missed: the legacy worker on order ord_b exited (exit code 0) before the kill at after-charge (plan bbbbbbbbbbbb)",
     },
     chaos("2026-12-17T06:00:02.000Z", "order_escaped", HASH_B, { outage: 1, order_id: "ord_b", status: "DONE" }),
+    chaos("2026-12-17T06:10:00.000Z", "payments_restore_failed", HASH_B, { outage: 1, kind: "payments-down", error: "fetch failed" }),
     chaos("2026-12-17T23:00:00.000Z", "outage_started", HASH_C, { outage: 2, order_id: "ord_c", point: "after-reserve" }),
     chaos("2026-12-17T23:00:01.000Z", "worker_killed", HASH_C, { outage: 2, order_id: "ord_c", point: "after-reserve" }),
     chaos("2026-12-17T23:00:02.000Z", "double_picked", HASH_C, { outage: 2, order_id: "ord_c", status: "DONE" }),
@@ -101,9 +103,50 @@ const RECONCILED: PurgatoryOrder = {
   check: "decide which charge to keep and approve refunding the others",
 };
 
+/** A summary that names no orders, as one written before the Resurrector recorded their ids. */
 function summary(resurrected: number, byClass: Record<string, number>, moneyProtectedCents: number, skipped = 0): ResurrectionFacts {
   return { resurrected, byClass, skipped, failed: 0, deadLettered: 0, moneyProtectedCents };
 }
+
+type Ids = { resurrected?: string[]; skipped?: string[]; failed?: string[]; deadLettered?: string[] };
+
+/** A summary as the Resurrector writes it: its orders by id, and its counts from them. */
+function recorded(byClass: Record<string, number>, moneyProtectedCents: number, ids: Ids): ResurrectionFacts {
+  const orders = {
+    resurrected: ids.resurrected ?? [],
+    skipped: ids.skipped ?? [],
+    failed: ids.failed ?? [],
+    deadLettered: ids.deadLettered ?? [],
+  };
+  return {
+    resurrected: orders.resurrected.length,
+    byClass,
+    skipped: orders.skipped.length,
+    failed: orders.failed.length,
+    deadLettered: orders.deadLettered.length,
+    moneyProtectedCents,
+    orders,
+  };
+}
+
+/** The night's own resurrect step: one order back, and ord_r (RECONCILE) left alone. */
+const OWN = recorded({ RESUME: 1 }, 0, { resurrected: ["ord_z"], skipped: ["ord_r"] });
+
+/** The first cycle: ord_q, ord_r and ord_w (WAIT_RECHECK) left alone, ord_f failed, ord_x dead-lettered. */
+const CYCLE_1 = recorded({ RESUME: 1, SAFE_EXECUTE: 1 }, 8999, {
+  resurrected: ["ord_a", "ord_e"],
+  skipped: ["ord_q", "ord_r", "ord_w"],
+  failed: ["ord_f"],
+  deadLettered: ["ord_x"],
+});
+
+/** The second cycle: ord_w brought back now, and the same orders left alone, failed and dead-lettered again. */
+const CYCLE_2 = recorded({ RESUME: 2 }, 3897, {
+  resurrected: ["ord_w", "ord_d"],
+  skipped: ["ord_q", "ord_r"],
+  failed: ["ord_f"],
+  deadLettered: ["ord_x"],
+});
 
 function cycle(at: string, facts: ResurrectionFacts, purgatory: PurgatoryOrder[] = []): CycleRecord {
   return { at, ...facts, purgatory };
@@ -140,10 +183,10 @@ function writeShift(root: string): void {
   writeFileSync(join(dirs.runs, "night-shift.jsonl"), jsonLines(shiftLines()));
   writeFileSync(join(dirs.morning, `manifest-${NIGHT}.json`), JSON.stringify(shiftManifest()));
   writeFileSync(join(dirs.morning, `matrix-${NIGHT}.json`), "[]\n");
-  writeFileSync(join(dirs.morning, `resurrect-${NIGHT}.json`), JSON.stringify(summary(1, { RESUME: 1 }, 0)));
+  writeFileSync(join(dirs.morning, `resurrect-${NIGHT}.json`), JSON.stringify(OWN));
   const cycles = [
-    cycle("2026-12-17T05:30:00.000Z", summary(2, { RESUME: 1, SAFE_EXECUTE: 1 }, 8999, 1), [QUARANTINED, RECONCILED]),
-    cycle("2026-12-18T01:30:00.000Z", summary(2, { RESUME: 2 }, 3897)),
+    cycle("2026-12-17T05:30:00.000Z", CYCLE_1, [QUARANTINED, RECONCILED]),
+    cycle("2026-12-18T01:30:00.000Z", CYCLE_2, [QUARANTINED, RECONCILED]),
   ];
   writeFileSync(join(dirs.morning, cyclesFileName(NIGHT)), `${jsonLines(cycles)}{not json\n`);
   // The shift before's cycles are its own night's.
@@ -177,20 +220,43 @@ describe("a long shift's report", () => {
     assert.deepEqual(unsupportedNumbers(markdown, facts, "UTC"), []);
     assert.doesNotMatch(markdown, /restart 1|restarted the services/, "the restarts are not listed one by one");
     assert.doesNotMatch(markdown, /before the shift|the next shift/, "nothing of the shifts on either side");
+    const wrong = section(markdown, "What went wrong");
+    assert.doesNotMatch(wrong, /missed|crash_point_not_reached|order_escaped/, "a missed outage is the shop working as usual");
+    assert.match(wrong, /payments_restore_failed: fetch failed/);
   });
 
   it("counts the shift's resurrections, its own and the cycles', and none of the shift before", async () => {
     const facts = await gatherFacts(NIGHT, factDirs(root), DEFAULT_NIGHT_AT_MS);
+    // Left alone 1 + 3 + 2 times, failed and dead-lettered twice each: 2, 1 and 1 orders.
     assert.deepEqual(facts.resurrection, {
       resurrected: 5,
       byClass: { RESUME: 4, SAFE_EXECUTE: 1 },
-      skipped: 1,
-      failed: 0,
-      deadLettered: 0,
+      skipped: 2,
+      failed: 1,
+      deadLettered: 1,
       moneyProtectedCents: 12_896,
+      orders: {
+        resurrected: ["ord_z", "ord_a", "ord_e", "ord_w", "ord_d"],
+        skipped: ["ord_r", "ord_q"],
+        failed: ["ord_f"],
+        deadLettered: ["ord_x"],
+      },
       parts: {
-        ownSweep: summary(1, { RESUME: 1 }, 0),
-        cycles: summary(4, { RESUME: 3, SAFE_EXECUTE: 1 }, 12_896, 1),
+        ownSweep: OWN,
+        cycles: {
+          resurrected: 4,
+          byClass: { RESUME: 3, SAFE_EXECUTE: 1 },
+          skipped: 2,
+          failed: 1,
+          deadLettered: 1,
+          moneyProtectedCents: 12_896,
+          orders: {
+            resurrected: ["ord_a", "ord_e", "ord_w", "ord_d"],
+            skipped: ["ord_q", "ord_r"],
+            failed: ["ord_f"],
+            deadLettered: ["ord_x"],
+          },
+        },
         cycleCount: 2,
       },
     });
@@ -274,9 +340,22 @@ describe("the shift's facts, piece by piece", () => {
 
   it("reads the cycles' file, keeping what it can read", () => {
     const good = cycle("2026-12-17T05:30:00.000Z", summary(1, { RESUME: 1 }, 100), [QUARANTINED]);
-    const log = parseCycleLog("morning/x.jsonl", [JSON.stringify(good), "", "{half a line", JSON.stringify({ ...good, at: 5 }), JSON.stringify({ ...good, purgatory: [{ orderId: "o" }] })].join("\r\n"));
-    assert.deepEqual(log.records, [good]);
-    assert.equal(log.unreadableLines, 3);
+    const named = cycle("2026-12-17T06:30:00.000Z", CYCLE_2);
+    const log = parseCycleLog(
+      "morning/x.jsonl",
+      [
+        JSON.stringify(good),
+        "",
+        "{half a line",
+        JSON.stringify({ ...good, at: 5 }),
+        JSON.stringify({ ...good, purgatory: [{ orderId: "o" }] }),
+        JSON.stringify(named),
+        JSON.stringify({ ...named, orders: { resurrected: [1], skipped: [], failed: [], deadLettered: [] } }),
+        JSON.stringify({ ...named, orders: "ord_w" }),
+      ].join("\r\n"),
+    );
+    assert.deepEqual(log.records, [good, named], "a record's order ids are kept");
+    assert.equal(log.unreadableLines, 5);
     const { purgatory: _purgatory, ...withoutPurgatory } = good;
     assert.deepEqual(checkCycleRecord(withoutPurgatory), { ok: true, value: { ...good, purgatory: [] } });
     assert.equal(checkCycleRecord("cycle").ok, false);
@@ -291,7 +370,50 @@ describe("the shift's facts, piece by piece", () => {
       ...summary(2, { SAFE_EXECUTE: 2 }, 500),
       parts: { ownSweep: null, cycles: summary(2, { SAFE_EXECUTE: 2 }, 500), cycleCount: 1 },
     });
-    assert.deepEqual(addResurrections(own, summary(2, { RESUME: 1, SAFE_EXECUTE: 1 }, 7, 3)), summary(3, { RESUME: 2, SAFE_EXECUTE: 1 }, 7, 3));
+  });
+
+  it("counts an order two cycles left alone once, and one left alone and then brought back as brought back", () => {
+    const reconcile = recorded({}, 0, { skipped: ["ord_1_000029"] });
+    const cycles = { path: "p", records: [cycle("t1", reconcile), cycle("t2", reconcile)], unreadableLines: 0 };
+    const totals = resurrectionTotals(null, cycles);
+    assert.equal(totals?.skipped, 1, "one order, skipped by two cycles");
+    assert.equal(totals?.parts?.cycles.skipped, 1);
+    assert.deepEqual(totals?.orders?.skipped, ["ord_1_000029"]);
+
+    const waited = recorded({}, 0, { skipped: ["ord_w"], failed: ["ord_f"], deadLettered: ["ord_x"] });
+    const back = recorded({ RESUME: 1 }, 4999, { resurrected: ["ord_w"], failed: ["ord_f"], deadLettered: ["ord_x"] });
+    assert.deepEqual(combineResurrections([waited, back]), {
+      resurrected: 1,
+      byClass: { RESUME: 1 },
+      skipped: 0,
+      failed: 1,
+      deadLettered: 1,
+      moneyProtectedCents: 4999,
+      orders: { resurrected: ["ord_w"], skipped: [], failed: ["ord_f"], deadLettered: ["ord_x"] },
+    });
+  });
+
+  it("adds the counts of a summary that names no orders as they are, and keeps the ids only when every summary had them", () => {
+    const unnamed = { ...summary(2, { RESUME: 1, SAFE_EXECUTE: 1 }, 7, 3), failed: 2, deadLettered: 1 };
+    const named = recorded({ RESUME: 1 }, 0, { resurrected: ["ord_z"], skipped: ["ord_r", "ord_q"], failed: ["ord_f"] });
+    assert.deepEqual(combineResurrections([named, unnamed]), {
+      resurrected: 3,
+      byClass: { RESUME: 2, SAFE_EXECUTE: 1 },
+      skipped: 5,
+      failed: 3,
+      deadLettered: 1,
+      moneyProtectedCents: 7,
+    });
+    assert.deepEqual(combineResurrections([unnamed]), unnamed);
+  });
+
+  it("keeps a missed outage out of What went wrong, and every failure in it", () => {
+    for (const name of ["crash_point_not_reached", "order_escaped", "Order-Escaped", "child_died", "child_restarted", "double_picked", "worker_killed"]) {
+      assert.equal(isListedProblem({ event: name }), false, name);
+    }
+    for (const name of ["outage_failed", "disruption_failed", "payments_restore_failed", "probe_failed", "sweep_cycle_failed"]) {
+      assert.equal(isListedProblem({ event: name }), true, name);
+    }
   });
 
   it("keeps an order a cycle quarantined in Purgatory, once, even when the night's own manifest is gone", () => {

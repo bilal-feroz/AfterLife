@@ -176,22 +176,43 @@ export type TimeOfDeath = {
   outcomes?: OutageOutcomes;
 };
 
+/**
+ * The orders behind a Resurrector summary's counts, by id, each listed once.
+ * An order brought back is not also listed as left alone.
+ */
+export type ResurrectionOrders = {
+  resurrected: string[];
+  skipped: string[];
+  failed: string[];
+  deadLettered: string[];
+};
+
 /** The Resurrector's summary of the night, as it writes it to `morning/resurrect-<night>.json`. */
 export type ResurrectionFacts = {
   resurrected: number;
   /** Orders brought back, by the Coroner's class. */
   byClass: Record<string, number>;
+  /** Orders left alone, as the manifest ordered. */
   skipped: number;
+  /** Orders whose recovery failed. */
   failed: number;
+  /** Orders whose recovery job landed on the dead-letter list. */
   deadLettered: number;
   /** Duplicate charges avoided, in cents. */
   moneyProtectedCents: number;
+  /**
+   * The orders behind the counts, so the counts of several runs add up without
+   * counting one order twice. Absent from a summary written before they were recorded.
+   */
+  orders?: ResurrectionOrders;
 };
 
 /**
- * What the Resurrector did for the night: the fields above are the sum of the
- * night's own resurrect step and every sweep-and-resurrect cycle of the shift.
- * `parts` holds each on its own, and is there only when a cycle ran.
+ * What the Resurrector did for the night: the night's own resurrect step and
+ * every sweep-and-resurrect cycle of the shift together (combineResurrections:
+ * orders brought back and money protected add up, and an order left alone,
+ * failed or dead-lettered by several of them counts once). `parts` holds each
+ * on its own, and is there only when a cycle ran.
  */
 export type ResurrectionTotals = ResurrectionFacts & {
   parts?: {
@@ -436,6 +457,21 @@ function count(record: Record<string, unknown>, field: string): number | undefin
   return isNonNegativeInteger(value) ? value : undefined;
 }
 
+/** A summary's order lists: undefined when it has none, null when they are not four lists of ids. */
+function ordersOf(json: Record<string, unknown>): ResurrectionOrders | undefined | null {
+  const orders = json.orders;
+  if (orders === undefined) {
+    return undefined;
+  }
+  if (!isObject(orders)) {
+    return null;
+  }
+  const { resurrected, skipped, failed, deadLettered } = orders;
+  return isStringArray(resurrected) && isStringArray(skipped) && isStringArray(failed) && isStringArray(deadLettered)
+    ? { resurrected, skipped, failed, deadLettered }
+    : null;
+}
+
 /** `json` as the Resurrector's summary, keeping only the fields the report reads. */
 export function checkResurrection(json: unknown): Parsed<ResurrectionFacts> {
   const notSummary: Parsed<ResurrectionFacts> = { ok: false, reason: "not a Resurrector summary" };
@@ -448,17 +484,20 @@ export function checkResurrection(json: unknown): Parsed<ResurrectionFacts> {
   const failed = count(json, "failed");
   const deadLettered = count(json, "deadLettered");
   const moneyProtectedCents = count(json, "moneyProtectedCents");
+  const orders = ordersOf(json);
   if (
     byClass === undefined ||
     resurrected === undefined ||
     skipped === undefined ||
     failed === undefined ||
     deadLettered === undefined ||
-    moneyProtectedCents === undefined
+    moneyProtectedCents === undefined ||
+    orders === null
   ) {
     return notSummary;
   }
-  return { ok: true, value: { resurrected, byClass, skipped, failed, deadLettered, moneyProtectedCents } };
+  const value: ResurrectionFacts = { resurrected, byClass, skipped, failed, deadLettered, moneyProtectedCents };
+  return { ok: true, value: orders === undefined ? value : { ...value, orders } };
 }
 
 function isPurgatoryOrder(value: unknown): value is PurgatoryOrder {
@@ -482,13 +521,13 @@ export function checkCycleRecord(json: unknown): Parsed<CycleRecord> {
   if (!Array.isArray(purgatory) || !purgatory.every(isPurgatoryOrder)) {
     return { ok: false, reason: "a sweep cycle's record whose purgatory is not a list of orders" };
   }
-  const orders: PurgatoryOrder[] = purgatory.map((order: PurgatoryOrder) => ({
+  const waiting: PurgatoryOrder[] = purgatory.map((order: PurgatoryOrder) => ({
     orderId: order.orderId,
     class: order.class,
     evidence: order.evidence,
     check: order.check,
   }));
-  return { ok: true, value: { ...summary.value, at, purgatory: orders } };
+  return { ok: true, value: { ...summary.value, at, purgatory: waiting } };
 }
 
 /** The cycles in the text of `resurrect-cycles-<night>.jsonl`, and how many of its lines could not be read. */
@@ -839,15 +878,6 @@ export function timeOfDeathOf(log: EventLog | null): TimeOfDeath {
   };
 }
 
-const NOTHING_RESURRECTED: ResurrectionFacts = {
-  resurrected: 0,
-  byClass: {},
-  skipped: 0,
-  failed: 0,
-  deadLettered: 0,
-  moneyProtectedCents: 0,
-};
-
 function addClasses(a: Readonly<Record<string, number>>, b: Readonly<Record<string, number>>): Record<string, number> {
   const sum: Record<string, number> = { ...a };
   for (const [name, count] of Object.entries(b)) {
@@ -856,32 +886,65 @@ function addClasses(a: Readonly<Record<string, number>>, b: Readonly<Record<stri
   return sum;
 }
 
-/** Two Resurrector summaries added up, field by field, classes included. */
-export function addResurrections(a: ResurrectionFacts, b: ResurrectionFacts): ResurrectionFacts {
-  return {
-    resurrected: a.resurrected + b.resurrected,
-    byClass: addClasses(a.byClass, b.byClass),
-    skipped: a.skipped + b.skipped,
-    failed: a.failed + b.failed,
-    deadLettered: a.deadLettered + b.deadLettered,
-    moneyProtectedCents: a.moneyProtectedCents + b.moneyProtectedCents,
-  };
+function distinct(ids: readonly string[]): string[] {
+  return [...new Set(ids)];
 }
 
 /**
- * What the Resurrector did for the night: its own resurrect step plus every
- * cycle of the shift. Without cycles it is the night's own summary as it is;
- * null when there is neither.
+ * The orders of several runs, each listed once: an order two sweeps left
+ * alone, or that failed or was dead-lettered twice, is one order. An order
+ * left alone by one sweep and brought back by a later one counts as brought
+ * back only, as it was not left alone in the end.
+ */
+export function distinctOrders(parts: readonly ResurrectionOrders[]): ResurrectionOrders {
+  const resurrected = distinct(parts.flatMap((part) => part.resurrected));
+  const back = new Set(resurrected);
+  return {
+    resurrected,
+    skipped: distinct(parts.flatMap((part) => part.skipped)).filter((id) => !back.has(id)),
+    failed: distinct(parts.flatMap((part) => part.failed)),
+    deadLettered: distinct(parts.flatMap((part) => part.deadLettered)),
+  };
+}
+
+type OrderCount = "skipped" | "failed" | "deadLettered";
+
+/**
+ * Several Resurrector summaries as one. Orders brought back and money
+ * protected add up (no order is resurrected twice). Orders left alone, failed
+ * or dead-lettered count once each, by their ids (distinctOrders); a summary
+ * that names no ids adds its counts as they are. The ids are kept when every
+ * summary had them.
+ */
+export function combineResurrections(parts: readonly ResurrectionFacts[]): ResurrectionFacts {
+  const known = parts.flatMap((part) => (part.orders === undefined ? [] : [part.orders]));
+  const orders = distinctOrders(known);
+  const unnamed = (field: OrderCount): number =>
+    parts.filter((part) => part.orders === undefined).reduce((sum, part) => sum + part[field], 0);
+  const combined: ResurrectionFacts = {
+    resurrected: parts.reduce((sum, part) => sum + part.resurrected, 0),
+    byClass: parts.reduce<Record<string, number>>((sum, part) => addClasses(sum, part.byClass), {}),
+    skipped: orders.skipped.length + unnamed("skipped"),
+    failed: orders.failed.length + unnamed("failed"),
+    deadLettered: orders.deadLettered.length + unnamed("deadLettered"),
+    moneyProtectedCents: parts.reduce((sum, part) => sum + part.moneyProtectedCents, 0),
+  };
+  return parts.length > 0 && known.length === parts.length ? { ...combined, orders } : combined;
+}
+
+/**
+ * What the Resurrector did for the night: its own resurrect step and every
+ * cycle of the shift, combined (combineResurrections). Without cycles it is
+ * the night's own summary as it is; null when there is neither.
  */
 export function resurrectionTotals(own: ResurrectionFacts | null, cycles: CycleLog | null): ResurrectionTotals | null {
   const records = cycles?.records ?? [];
   if (records.length === 0) {
     return own;
   }
-  const fromCycles = records.reduce<ResurrectionFacts>((sum, record) => addResurrections(sum, record), NOTHING_RESURRECTED);
   return {
-    ...addResurrections(own ?? NOTHING_RESURRECTED, fromCycles),
-    parts: { ownSweep: own, cycles: fromCycles, cycleCount: records.length },
+    ...combineResurrections(own === null ? records : [own, ...records]),
+    parts: { ownSweep: own, cycles: combineResurrections(records), cycleCount: records.length },
   };
 }
 
@@ -1185,6 +1248,17 @@ export function problemOfEvent(event: NightEvent): Problem {
 /** Lines "What went wrong" does not list one by one: a child's deaths are grouped (deathProblems), and its restarts follow from them. */
 const GROUPED_EVENTS: ReadonlySet<string> = new Set([CHILD_DEATH_EVENT, CHILD_RESTART_EVENT, DOUBLE_PICKED_EVENT]);
 
+/**
+ * Whether a line belongs under "What went wrong": it says something failed,
+ * timed out, was retried or restarted, and is not listed some other way. An
+ * outage that missed (its worker finished, or left the order, before the
+ * kill) is the shop working as it always does; "Time of death" counts those.
+ */
+export function isListedProblem(event: Pick<NightEvent, "event">): boolean {
+  const key = eventKey(event.event);
+  return !GROUPED_EVENTS.has(key) && !OUTAGE_MISSED_EVENTS.has(key) && isTroubleEvent(event.event);
+}
+
 /** Why a child died, as its death line says: its cause, else how it ended. */
 function deathCauseOf(event: NightEvent): string {
   const cause = fieldText(event, ["cause"]);
@@ -1236,7 +1310,7 @@ function eventProblems(log: EventLog | null): Problem[] {
   if (log === null) {
     return [];
   }
-  const troubled = log.events.filter((event) => !GROUPED_EVENTS.has(eventKey(event.event)) && isTroubleEvent(event.event));
+  const troubled = log.events.filter(isListedProblem);
   const problems = [...troubled.map(problemOfEvent), ...doublePickedProblems(log.events), ...deathProblems(log.events)];
   if (log.unreadableLines > 0) {
     const lines = plural(log.unreadableLines, "line", "lines");
