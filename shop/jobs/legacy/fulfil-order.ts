@@ -5,8 +5,13 @@
 //
 // A thrown error ends the order FAILED. A process that dies mid-job ends
 // nothing: the order stays PROCESSING until retry-stuck.ts puts it back.
+//
+// The crashpoint() and holdReplyAt() calls are the chaos harness's kill
+// switches (chaos/crashpoints.ts), not part of the job: each is a no-op unless
+// AFTERLIFE_CRASH_POINT names its point.
 
 import type { DatabaseSync } from "node:sqlite";
+import { crashpoint, holdReplyAt } from "../../../chaos/crashpoints.ts";
 import { errorMessage } from "../../../services/kit/http.ts";
 import type { NewChargeRequest } from "../../../services/payments/client.ts";
 import type { MessageRequest, ServiceClients } from "../../clients.ts";
@@ -68,12 +73,23 @@ async function fulfil(ctx: LegacyJobContext, order: Order): Promise<void> {
   // before it acts. After a crash nobody can tell which steps ran, and running
   // the job again repeats every one of them.
   await clients.inventory.reserve({ order_id: order.id, sku: order.sku, quantity: order.quantity });
+  await crashpoint("after-reserve");
   // LEGACY: the charge carries no Idempotency-Key. If the reply is lost, or the
   // job runs again, the card is charged again.
-  await clients.payments.createCharge(legacyChargeRequest(order, ctx.legacyFlags));
-  await clients.shipping.createShipment({ order_id: order.id, address: order.address });
+  await clients.payments.createCharge(
+    legacyChargeRequest(order, ctx.legacyFlags),
+    holdReplyAt("after-charge-before-ack"),
+  );
+  await crashpoint("after-charge");
+  await clients.shipping.createShipment(
+    { order_id: order.id, address: order.address },
+    holdReplyAt("after-shipment-before-ack"),
+  );
+  await crashpoint("after-shipment");
   await clients.mail.sendMessage(confirmationEmail(order));
+  await crashpoint("after-email");
 
+  await crashpoint("before-done");
   setStatus(db, order.id, "DONE");
   recordEvent(db, { orderId: order.id, actor: LEGACY_ACTOR, event: "fulfilled" });
 }

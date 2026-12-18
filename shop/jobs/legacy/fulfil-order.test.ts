@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { CRASH_POINT_ENV, encodePlan, holdToken, type CrashPlan } from "../../../chaos/crashpoints.ts";
+import { waitFor } from "../../../services/kit/testing.ts";
 import type { ShippingClient } from "../../clients.ts";
 import { getOrder, insertOrder, listEvents, type NewOrder, type Order } from "../../db.ts";
 import { startShopFixture, type ShopFixture } from "../../testing.ts";
@@ -149,6 +151,23 @@ describe("fulfilOrderLegacy", () => {
     });
     assert.equal(getOrder(fixture.db, "ord_big")?.status, "FAILED");
     assert.deepEqual(await fixture.clients.payments.listCharges({ order_id: "ord_big" }), []);
+  });
+
+  it("has the payment service hold its reply when the crash plan names after-charge-before-ack", async () => {
+    const plan: CrashPlan = { jobId: "legacy", point: "after-charge-before-ack", seed: 1 };
+    const payments = fixture.clients.payments;
+    process.env[CRASH_POINT_ENV] = encodePlan(plan);
+    try {
+      const running = fulfilOrderLegacy(ctx, "ord_1");
+      await waitFor(async () => (await payments.heldTokens()).includes(holdToken(plan)));
+      assert.equal((await payments.listCharges({ order_id: "ord_1" })).length, 1, "charged");
+      assert.deepEqual(await fixture.clients.shipping.listShipments("ord_1"), [], "but not told so");
+      assert.equal(await payments.release(holdToken(plan)), true);
+      assert.deepEqual(await running, { orderId: "ord_1", status: "DONE" });
+    } finally {
+      delete process.env[CRASH_POINT_ENV];
+    }
+    assert.equal((await payments.listCharges({ order_id: "ord_1" })).length, 1);
   });
 
   it("refuses an order that does not exist and calls nothing", async () => {
