@@ -2,8 +2,17 @@
 // It lives in its own SQLite file, so a crash of the shop never rolls back
 // a charge the provider already made.
 
-import { randomInt } from "node:crypto";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
+import { newId, openServiceDb, sqlList, type Row } from "../kit/db.ts";
+import { IDEMPOTENCY_SCHEMA } from "../kit/idempotency.ts";
+
+export { inTransaction } from "../kit/db.ts";
+export {
+  findIdempotencyKey,
+  saveIdempotencyKey,
+  type IdempotencyRecord,
+  type StoredResponse,
+} from "../kit/idempotency.ts";
 
 export const CHARGE_STATUSES = ["succeeded", "refunded"] as const;
 
@@ -34,58 +43,27 @@ export type ChargeFilter = {
   createdAtOrBefore?: string;
 };
 
-/** The first response to an idempotent request, kept so it can be replayed. */
-export type StoredResponse = { status: number; body: unknown };
-
-export type IdempotencyRecord = {
-  key: string;
-  requestHash: string;
-  response: StoredResponse;
-  createdAt: string;
-};
-
-type Row = Record<string, unknown>;
-
-const ID_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-const ID_LENGTH = 12;
-
-const statusList = CHARGE_STATUSES.map((status) => `'${status}'`).join(", ");
-
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS charges (
   id TEXT PRIMARY KEY,
   amount_cents INTEGER NOT NULL,
   customer TEXT NOT NULL,
   order_id TEXT NULL,
-  status TEXT NOT NULL CHECK (status IN (${statusList})),
+  status TEXT NOT NULL CHECK (status IN (${sqlList(CHARGE_STATUSES)})),
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS charges_by_order ON charges (order_id, created_at);
 CREATE INDEX IF NOT EXISTS charges_by_customer ON charges (customer, created_at);
-CREATE TABLE IF NOT EXISTS idempotency_keys (
-  key TEXT PRIMARY KEY,
-  request_hash TEXT NOT NULL,
-  response_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-`;
+${IDEMPOTENCY_SCHEMA}`;
 
 /** Open (or create) the payments database at `path`, with WAL on and the schema in place. */
 export function openPaymentsDb(path: string): DatabaseSync {
-  const db = new DatabaseSync(path);
-  db.exec("PRAGMA journal_mode = WAL;");
-  db.exec("PRAGMA busy_timeout = 5000;");
-  db.exec(SCHEMA);
-  return db;
+  return openServiceDb(path, SCHEMA);
 }
 
 /** A fresh charge id: `ch_` plus 12 random letters and digits. */
 export function newChargeId(): string {
-  let suffix = "";
-  for (let index = 0; index < ID_LENGTH; index++) {
-    suffix += ID_ALPHABET.charAt(randomInt(ID_ALPHABET.length));
-  }
-  return `ch_${suffix}`;
+  return newId("ch");
 }
 
 export function isChargeStatus(value: unknown): value is ChargeStatus {
@@ -105,28 +83,6 @@ function toCharge(row: Row): Charge {
     status,
     created_at: String(row.created_at),
   };
-}
-
-function toIdempotencyRecord(row: Row): IdempotencyRecord {
-  return {
-    key: String(row.key),
-    requestHash: String(row.request_hash),
-    response: JSON.parse(String(row.response_json)) as StoredResponse,
-    createdAt: String(row.created_at),
-  };
-}
-
-/** Run `work` inside one write transaction: all of it lands, or none of it. */
-export function inTransaction<T>(db: DatabaseSync, work: () => T): T {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = work();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
 }
 
 /** Insert a new, succeeded charge. */
@@ -175,23 +131,4 @@ export function markRefunded(db: DatabaseSync, id: string): Charge | undefined {
     )
     .get(id) as Row | undefined;
   return row === undefined ? undefined : toCharge(row);
-}
-
-export function findIdempotencyKey(db: DatabaseSync, key: string): IdempotencyRecord | undefined {
-  const row = db.prepare("SELECT * FROM idempotency_keys WHERE key = ?").get(key) as
-    | Row
-    | undefined;
-  return row === undefined ? undefined : toIdempotencyRecord(row);
-}
-
-/** Store a key's first response. An expired key is overwritten, starting its TTL again. */
-export function saveIdempotencyKey(db: DatabaseSync, record: IdempotencyRecord): void {
-  db.prepare(
-    `INSERT INTO idempotency_keys (key, request_hash, response_json, created_at)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT (key) DO UPDATE SET
-       request_hash = excluded.request_hash,
-       response_json = excluded.response_json,
-       created_at = excluded.created_at`,
-  ).run(record.key, record.requestHash, JSON.stringify(record.response), record.createdAt);
 }
