@@ -28,7 +28,7 @@ The mock follows Stripe's documented rules, because recovery logic that only wor
 - An `Idempotency-Key` header replays the first response for 24 hours, then expires. A retry after expiry creates a **new** charge.
 - Reusing a key with different parameters is an error.
 - `GET /charges?order_id=` (the list API) is consistent.
-- `GET /charges/search?query=` lags behind writes by a configurable delay, and lags more during a simulated outage.
+- `GET /charges/search?order_id=` lags behind writes by a configurable delay, which the outage switch can raise.
 - Charges carry `metadata.order_id` only if the caller sent it. Legacy code sometimes didn't.
 
 ## Crash points
