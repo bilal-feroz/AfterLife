@@ -1,0 +1,284 @@
+// The coroner style: the Morning Report as a coroner's report. Short, honest
+// and a little bit funny, on one screen, in seven sections in a fixed order.
+// Every number it prints comes from the facts; what the facts do not know, it
+// says it does not know.
+
+import type {
+  AutopsyFacts,
+  Bill,
+  CellRef,
+  NightFacts,
+  Problem,
+  PurgatoryOrder,
+  ResurrectionFacts,
+  SurgeryFacts,
+  SurgeryStatus,
+  TimeOfDeath,
+} from "../facts.ts";
+import { compareText, dollars, plural, usd } from "../text.ts";
+import { clockTime, DEFAULT_TIME_ZONE } from "../time.ts";
+import { li, p, renderMarkdown, renderPage, type Line, type ReportDocument } from "./document.ts";
+import type { Renderer } from "./renderer.ts";
+
+const TITLES = {
+  time: "Time of death",
+  resurrected: "Resurrected",
+  purgatory: "Purgatory: needs you",
+  surgery: "Surgery",
+  autopsy: "Autopsy",
+  wrong: "What went wrong",
+  bill: "The bill",
+} as const;
+
+/** The section headings, in the order the report shows them. */
+export const CORONER_SECTIONS: readonly string[] = Object.values(TITLES);
+
+const INTRO =
+  "Filed by the Night Clerk from the crew's own files. Nothing here is invented, and what is missing says so.";
+
+const STATUS_TEXT: Readonly<Record<SurgeryStatus, string>> = {
+  merged: "merged",
+  "ready-for-human": "waiting for a human to merge it",
+  "needs-human": "waiting for you",
+  "in-progress": "still under the knife",
+};
+
+const SHORT_STATUS: Readonly<Record<SurgeryStatus, string>> = {
+  merged: "merged",
+  "ready-for-human": "ready to merge",
+  "needs-human": "needs you",
+  "in-progress": "in progress",
+};
+
+const CSS = `
+body { margin: 0; background: #f3efe6; color: #1f1d1a; font: 16px/1.5 "Courier New", Courier, monospace; }
+main { max-width: 46rem; margin: 2rem auto; padding: 1.5rem 2rem; background: #fffdf8; border: 1px solid #c9c2b4; }
+h1 { font-size: 1.4rem; margin: 0 0 0.5rem; padding-bottom: 0.4rem; border-bottom: 2px solid #1f1d1a; }
+h2 { font-size: 1rem; text-transform: uppercase; letter-spacing: 0.08em; margin: 1.4rem 0 0.4rem; }
+p, ul { margin: 0.3rem 0; }
+ul { padding-left: 1.2rem; }
+.intro { font-style: italic; color: #5a554c; }
+`;
+
+function withoutFullStop(text: string): string {
+  let trimmed = text.trim();
+  while (trimmed.endsWith(".")) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed;
+}
+
+function timeOfDeathLines(time: TimeOfDeath, timeZone: string): Line[] {
+  if (time.outages === null || time.workersDied === null) {
+    return [p("Time of death unknown: the night-shift log could not be read. See what went wrong.")];
+  }
+  const outages = plural(time.outages, "outage", "outages");
+  const toll = p(`${outages}; ${plural(time.workersDied, "worker", "workers")} died on the table.`);
+  if (time.startedAt === null || time.endedAt === null) {
+    return [p("The night-shift log has no lines for this night, so the hours are unknown."), toll];
+  }
+  const opened = clockTime(time.startedAt, timeZone);
+  const closed = clockTime(time.endedAt, timeZone);
+  return [p(`The night opened at ${opened} and was pronounced at ${closed}.`), toll];
+}
+
+function classCounts(byClass: Readonly<Record<string, number>>): string {
+  return Object.entries(byClass)
+    .filter(([, count]) => count > 0)
+    .sort(([a], [b]) => compareText(a, b))
+    .map(([name, count]) => `${name} ${count}`)
+    .join(", ");
+}
+
+function resurrectedLines(summary: ResurrectionFacts | null): Line[] {
+  if (summary === null) {
+    return [p("The Resurrector left no summary, and the coroner does not guess who came back.")];
+  }
+  const classes = classCounts(summary.byClass);
+  const byClass = classes === "" ? "" : ` (${classes})`;
+  const lines = [
+    p(`${plural(summary.resurrected, "order", "orders")} brought back${byClass}.`),
+    p(`Money protected: ${dollars(summary.moneyProtectedCents)} in duplicate charges that never happened.`),
+  ];
+  if (summary.skipped > 0) {
+    lines.push(p(`${plural(summary.skipped, "order was", "orders were")} left alone, as the manifest ordered.`));
+  }
+  return lines;
+}
+
+function purgatoryLine(order: PurgatoryOrder): Line {
+  const evidence = withoutFullStop(order.evidence);
+  return li(` (${order.class}): ${evidence}. To do: ${withoutFullStop(order.check)}.`, order.orderId);
+}
+
+function purgatoryLines(orders: readonly PurgatoryOrder[] | null, summary: ResurrectionFacts | null): Line[] {
+  const lines = (orders ?? []).map(purgatoryLine);
+  const dead = summary?.deadLettered ?? 0;
+  if (dead > 0) {
+    const them = dead === 1 ? "it" : "them";
+    const jobs = plural(dead, "recovery job", "recovery jobs");
+    lines.push(li(` landed on the dead-letter list after failing too often; treat ${them} as quarantined.`, jobs));
+  }
+  if (orders === null) {
+    const unknown = "The Coroner's manifest is missing, so nobody knows who is waiting here. Check the shop for stuck orders by hand.";
+    return [p(unknown), ...lines];
+  }
+  return lines.length > 0 ? lines : [p("Nobody in purgatory. Enjoy your coffee.")];
+}
+
+function statusText(operation: SurgeryFacts): string {
+  if (operation.status === "needs-human") {
+    return `${STATUS_TEXT[operation.status]}: ${operation.reason ?? "no reason recorded"}`;
+  }
+  return STATUS_TEXT[operation.status];
+}
+
+function rulesText(rules: readonly string[]): string {
+  return rules.length === 0 ? "No SonarQube rule fixed." : `SonarQube rules fixed: ${rules.join(", ")}.`;
+}
+
+function surgeryLine(operation: SurgeryFacts): Line {
+  const rounds = plural(operation.rounds, "quality gate round", "quality gate rounds");
+  const gate = operation.qualityGate === null ? "" : ` (last gate ${operation.qualityGate})`;
+  const status = statusText(operation);
+  const text = `: ${operation.job} on ${operation.branch}, ${rounds}${gate}, ${status}. ${rulesText(operation.rulesFixed)}`;
+  return li(text, `Pull request #${operation.pr}`);
+}
+
+function surgeryLines(operations: readonly SurgeryFacts[] | null): Line[] {
+  if (operations === null) {
+    return [p("The Gatekeeper's records could not be read, so the surgery log is blank. See what went wrong.")];
+  }
+  if (operations.length === 0) {
+    return [p("No pull requests tonight. The scalpels stayed in the drawer.")];
+  }
+  return operations.map(surgeryLine);
+}
+
+function redByJob(cells: readonly CellRef[]): Line[] {
+  const jobs = [...new Set(cells.map((cell) => cell.job))];
+  return jobs.map((job) => {
+    const points = cells.filter((cell) => cell.job === job).map((cell) => cell.point);
+    return li(`: ${points.join(", ")}`, job);
+  });
+}
+
+function autopsyLines(autopsy: AutopsyFacts | null): Line[] {
+  if (autopsy === null) {
+    return [p("No crash matrix was found, so the autopsy is postponed.")];
+  }
+  const source = autopsy.latest ? ` (from ${autopsy.file}: tonight's matrix is missing)` : "";
+  const cells = plural(autopsy.cells, "cell", "cells");
+  const after =
+    autopsy.redAfter === null
+      ? [p("The Gatekeeper did not re-run the matrix, so there is no after picture.")]
+      : [p(`Red after the Gatekeeper's re-run: ${autopsy.redAfter.length}.`), ...redByJob(autopsy.redAfter)];
+  const charges = dollars(autopsy.duplicateChargeCents);
+  return [
+    p(`${cells} in the crash matrix${source}; red before: ${autopsy.redBefore.length}.`),
+    ...redByJob(autopsy.redBefore),
+    ...after,
+    p(`Duplicate charges across the matrix: ${charges}; duplicate shipments: ${autopsy.duplicateShipments}.`),
+  ];
+}
+
+function wentWrongLines(problems: readonly Problem[], timeZone: string): Line[] {
+  if (problems.length === 0) {
+    return [p("Nothing failed, timed out or was retried. Suspicious, but true.")];
+  }
+  return problems.map((problem) => {
+    const who = problem.at === null ? problem.who : `${clockTime(problem.at, timeZone)} ${problem.who}`;
+    return li(`: ${problem.what}`, who);
+  });
+}
+
+function billLines(bill: Bill): Line[] {
+  const total = p(`Total: ${usd(bill.totalUsd)}.`);
+  if (bill.lines.length === 0) {
+    return [p("No model cost was recorded tonight."), total];
+  }
+  return [...bill.lines.map((line) => li(`: ${usd(line.usd)}`, line.what)), total];
+}
+
+/** The report's words, section by section, with every time shown in `timeZone`. */
+export function coronerDocument(facts: NightFacts, timeZone: string = DEFAULT_TIME_ZONE): ReportDocument {
+  return {
+    title: `Coroner's report: the night of ${facts.night}`,
+    intro: INTRO,
+    sections: [
+      { title: TITLES.time, lines: timeOfDeathLines(facts.timeOfDeath, timeZone) },
+      { title: TITLES.resurrected, lines: resurrectedLines(facts.resurrection) },
+      { title: TITLES.purgatory, lines: purgatoryLines(facts.purgatory, facts.resurrection) },
+      { title: TITLES.surgery, lines: surgeryLines(facts.surgery) },
+      { title: TITLES.autopsy, lines: autopsyLines(facts.autopsy) },
+      { title: TITLES.wrong, lines: wentWrongLines(facts.wentWrong, timeZone) },
+      { title: TITLES.bill, lines: billLines(facts.bill) },
+    ],
+  };
+}
+
+function shortTime(time: TimeOfDeath): string {
+  if (time.outages === null || time.workersDied === null) {
+    return "Time of death: unknown.";
+  }
+  return `${plural(time.outages, "outage", "outages")}, ${plural(time.workersDied, "worker", "workers")} dead.`;
+}
+
+function shortResurrected(summary: ResurrectionFacts | null): string {
+  if (summary === null) {
+    return "Resurrected: no summary.";
+  }
+  return `${plural(summary.resurrected, "order", "orders")} resurrected, ${dollars(summary.moneyProtectedCents)} protected.`;
+}
+
+function shortPurgatory(orders: readonly PurgatoryOrder[] | null): string {
+  if (orders === null) {
+    return "Purgatory: no manifest.";
+  }
+  return orders.length === 0 ? "Nobody needs you." : `${plural(orders.length, "order needs", "orders need")} you.`;
+}
+
+function shortSurgery(operations: readonly SurgeryFacts[] | null): string {
+  if (operations === null) {
+    return "Surgery: no records.";
+  }
+  if (operations.length === 0) {
+    return "No surgery.";
+  }
+  const list = operations.map((operation) => `#${operation.pr} ${SHORT_STATUS[operation.status]}`).join(", ");
+  return `Surgery: ${list}.`;
+}
+
+function shortAutopsy(autopsy: AutopsyFacts | null): string {
+  if (autopsy === null) {
+    return "Crash matrix: missing.";
+  }
+  const after = autopsy.redAfter === null ? "not re-run" : `${autopsy.redAfter.length} after`;
+  return `Red cells: ${autopsy.redBefore.length} before, ${after}.`;
+}
+
+function shortTrouble(problems: readonly Problem[]): string {
+  return problems.length === 0 ? "Nothing went wrong." : `${plural(problems.length, "thing", "things")} went wrong.`;
+}
+
+/** The short version, for Discord: one line per section. */
+export function coronerShort(facts: NightFacts): string {
+  return [
+    `Coroner's report, night of ${facts.night}.`,
+    shortTime(facts.timeOfDeath),
+    shortResurrected(facts.resurrection),
+    shortPurgatory(facts.purgatory),
+    shortSurgery(facts.surgery),
+    shortAutopsy(facts.autopsy),
+    shortTrouble(facts.wentWrong),
+    `Bill: ${usd(facts.bill.totalUsd)}.`,
+  ].join("\n");
+}
+
+export const coroner: Renderer = {
+  name: "coroner",
+  render(facts, options) {
+    const doc = coronerDocument(facts, options?.timeZone ?? DEFAULT_TIME_ZONE);
+    return { markdown: renderMarkdown(doc), html: renderPage(doc, CSS), short: coronerShort(facts) };
+  },
+};
