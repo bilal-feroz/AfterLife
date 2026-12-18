@@ -13,6 +13,7 @@ import {
   listEvents,
   openShopDb,
   setStatus,
+  takeFence,
   type NewOrder,
   type Order,
   type OrderStatus,
@@ -101,6 +102,20 @@ describe("retryStuckOrders", () => {
       ],
     );
     assert.deepEqual(listEvents(db, "ord_recent"), []);
+  });
+
+  it("leaves alone an order a recovery has fenced: the shop refuses the write", () => {
+    orderAged("ord_fenced", "PROCESSING", 60 * MINUTE);
+    orderAged("ord_old", "PROCESSING", 30 * MINUTE);
+    takeFence(db, "ord_fenced");
+    nowMs = START;
+    const before = getOrder(db, "ord_fenced");
+
+    assert.deepEqual(retryStuckOrders({ db }, 5 * MINUTE), ["ord_old"]);
+
+    assert.deepEqual(getOrder(db, "ord_fenced"), before);
+    assert.deepEqual(listEvents(db, "ord_fenced"), []);
+    assert.equal(getOrder(db, "ord_old")?.status, "PENDING");
   });
 
   it("finds nothing to do when no order is stuck", () => {

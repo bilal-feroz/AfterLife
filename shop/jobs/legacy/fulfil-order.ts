@@ -65,8 +65,10 @@ export function confirmationEmail(order: Order): MessageRequest {
 
 async function fulfil(ctx: LegacyJobContext, order: Order): Promise<void> {
   const { db, clients } = ctx;
-  // LEGACY: no check that the order is still PENDING and no fencing token, so a
-  // worker that wakes up late overwrites whatever a recovery wrote.
+  // LEGACY: no check that the order is still PENDING and no fencing token. Once
+  // a recovery has fenced the order the shop refuses this job's status writes
+  // (an unfenced write counts as fence 0), but the job never notices: a worker
+  // that wakes up late still calls the services.
   setStatus(db, order.id, "PROCESSING");
 
   // LEGACY: no progress is recorded between the steps below and no call looks
