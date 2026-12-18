@@ -1,0 +1,418 @@
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
+import assert from "node:assert/strict";
+import type { IncomingMessage } from "node:http";
+import {
+  createRouter,
+  errorMessage,
+  headerValue,
+  invalid,
+  isPositiveInteger,
+  logLine,
+  matchPath,
+  ok,
+  parseObject,
+  parseStringField,
+  parseStringFields,
+  readJsonBody,
+  readQuery,
+  reply,
+  requireStrings,
+  startService,
+  type LogEntry,
+  type OutageExtension,
+  type Route,
+  type RunningService,
+} from "./http.ts";
+import { httpCaller, waitFor, type HttpCaller, type Json } from "./testing.ts";
+
+describe("request parsing", () => {
+  it("accepts an object holding only allowed keys", () => {
+    assert.deepEqual(parseObject({ a: 1 }, ["a", "b"]), ok({ a: 1 }));
+    assert.deepEqual(parseObject([1], ["a"]), invalid("body must be a JSON object"));
+    assert.deepEqual(parseObject(null, ["a"]), invalid("body must be a JSON object"));
+    assert.deepEqual(parseObject({ c: 1 }, ["a"]), invalid("unknown parameter: c"));
+  });
+
+  it("requires non-empty strings", () => {
+    assert.deepEqual(requireStrings({ a: "x", b: "y", c: 1 }, ["a", "b"]), ok({ a: "x", b: "y" }));
+    assert.deepEqual(requireStrings({ a: "" }, ["a"]), invalid("a must be a non-empty string"));
+    assert.deepEqual(requireStrings({}, ["a"]), invalid("a must be a non-empty string"));
+  });
+
+  it("parses an object of exactly the named string fields", () => {
+    assert.deepEqual(parseStringFields({ a: "x" }, ["a"]), ok({ a: "x" }));
+    assert.equal(parseStringFields({ a: "x", b: "y" }, ["a"]).ok, false);
+    assert.equal(parseStringFields("x", ["a"]).ok, false);
+    assert.deepEqual(parseStringField({ token: "t" }, "token"), ok("t"));
+    assert.equal(parseStringField({ token: 1 }, "token").ok, false);
+  });
+
+  it("knows positive integers", () => {
+    assert.equal(isPositiveInteger(1), true);
+    assert.equal(isPositiveInteger(0), false);
+    assert.equal(isPositiveInteger(1.5), false);
+    assert.equal(isPositiveInteger("1"), false);
+  });
+
+  it("reads an optional query parameter and refuses an empty one", () => {
+    assert.deepEqual(readQuery(new URL("http://x/?order_id=o1"), "order_id"), ok("o1"));
+    assert.deepEqual(readQuery(new URL("http://x/"), "order_id"), ok(undefined));
+    assert.deepEqual(
+      readQuery(new URL("http://x/?order_id="), "order_id"),
+      invalid("order_id must not be empty when given"),
+    );
+  });
+
+  it("joins a repeated header", () => {
+    const req = { headers: { "x-a": ["1", "2"], "x-b": "3" } } as unknown as IncomingMessage;
+    assert.equal(headerValue(req, "x-a"), "1, 2");
+    assert.equal(headerValue(req, "x-b"), "3");
+    assert.equal(headerValue(req, "x-c"), undefined);
+  });
+
+  it("reads an empty body as the given value, or refuses it", async () => {
+    const empty = (): IncomingMessage =>
+      ({ async *[Symbol.asyncIterator]() {} }) as unknown as IncomingMessage;
+    assert.deepEqual(await readJsonBody(empty(), {}), ok({}));
+    const refused = await readJsonBody(empty());
+    assert.equal(refused.ok, false);
+  });
+
+  it("builds replies with and without headers", () => {
+    assert.deepEqual(reply(200, { a: 1 }), { status: 200, body: { a: 1 } });
+    assert.deepEqual(reply(200, null, { "X-A": "1" }), {
+      status: 200,
+      body: null,
+      headers: { "X-A": "1" },
+    });
+  });
+
+  it("describes any thrown value", () => {
+    assert.equal(errorMessage(new Error("boom")), "boom");
+    assert.equal(errorMessage("plain"), "plain");
+  });
+});
+
+describe("router", () => {
+  it("matches literal segments and captures decoded params", () => {
+    assert.deepEqual(matchPath("/health", "/health"), {});
+    assert.deepEqual(matchPath("/stock/:sku", "/stock/SKU%20LAMP"), { sku: "SKU LAMP" });
+    assert.deepEqual(matchPath("/r/:id/release", "/r/res_1/release"), { id: "res_1" });
+  });
+
+  it("refuses other paths, empty captures and broken escapes", () => {
+    assert.equal(matchPath("/health", "/health/"), undefined);
+    assert.equal(matchPath("/health", "/other"), undefined);
+    assert.equal(matchPath("/r/:id/release", "/r/res_1/cancel"), undefined);
+    assert.equal(matchPath("/stock/:sku", "/stock/"), undefined);
+    assert.equal(matchPath("/stock/:sku", "/stock/%E0%A4%A"), undefined);
+  });
+
+  it("picks the first route with the same method and a matching path", () => {
+    const first = { method: "GET", path: "/a/:x", handler: () => reply(200, 1) } as const;
+    const second = { method: "GET", path: "/a/b", handler: () => reply(200, 2) } as const;
+    const post = { method: "POST", path: "/a/b", handler: () => reply(200, 3) } as const;
+    const route = createRouter<null>([first, second, post]);
+    assert.equal(route("GET", "/a/b")?.route, first);
+    assert.deepEqual(route("GET", "/a/b")?.params, { x: "b" });
+    assert.equal(route("POST", "/a/b")?.route, post);
+    assert.equal(route("PUT", "/a/b"), undefined);
+    assert.equal(route(undefined, "/a/b"), undefined);
+  });
+});
+
+describe("logLine", () => {
+  it("writes one JSON object per line with a timestamp", () => {
+    const write = mock.method(process.stdout, "write", () => true);
+    try {
+      logLine({ event: "hello" });
+    } finally {
+      write.mock.restore();
+    }
+    const text = String(write.mock.calls[0]?.arguments[0]);
+    assert.ok(text.endsWith("\n"));
+    const entry = JSON.parse(text) as Json;
+    assert.equal(entry.event, "hello");
+    assert.equal(typeof entry.at, "string");
+  });
+});
+
+describe("startService", () => {
+  type Ctx = { counter: number };
+  let service: RunningService;
+  let http: HttpCaller;
+  let logs: LogEntry[];
+  let closed: number;
+  let ctx: Ctx;
+
+  const routes: readonly Route<Ctx>[] = [
+    {
+      method: "POST",
+      path: "/count",
+      handler: ({ ctx: state }) => reply(201, { counter: ++state.counter }),
+      mutating: true,
+    },
+    { method: "GET", path: "/count", handler: ({ ctx: state }) => reply(200, state) },
+    {
+      method: "GET",
+      path: "/echo/:word",
+      handler: ({ params, url }) => reply(200, { word: params.word, q: url.searchParams.get("q") }),
+      mutating: true,
+    },
+    {
+      method: "GET",
+      path: "/fail",
+      handler: () => {
+        throw new Error("handler broke");
+      },
+    },
+    {
+      method: "GET",
+      path: "/fail-oddly",
+      handler: () => {
+        throw "not an error";
+      },
+    },
+  ];
+
+  async function start(outage?: OutageExtension): Promise<void> {
+    service = await startService({
+      name: "toy",
+      port: 0,
+      ctx,
+      routes,
+      log: (entry) => logs.push(entry),
+      onClose: () => closed++,
+      ...(outage === undefined ? {} : { outage }),
+    });
+    http = httpCaller(service.url);
+  }
+
+  beforeEach(async () => {
+    logs = [];
+    closed = 0;
+    ctx = { counter: 0 };
+    await start();
+  });
+
+  afterEach(async () => {
+    await service.close();
+  });
+
+  it("answers GET /health with the service's name", async () => {
+    const response = await http.get("/health");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, service: "toy" });
+  });
+
+  it("routes by method and path, with params and the query", async () => {
+    assert.equal((await http.post("/count", {})).status, 201);
+    assert.deepEqual(await (await http.get("/count")).json(), { counter: 1 });
+    assert.deepEqual(await (await http.get("/echo/hi?q=1")).json(), { word: "hi", q: "1" });
+    const response = await http.get("/nowhere");
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { error: "not_found" });
+    assert.equal((await http.post("/health", {})).status, 404);
+  });
+
+  it("answers 500 and logs one entry when a handler throws", async () => {
+    const response = await http.get("/fail");
+    assert.equal(response.status, 500);
+    assert.deepEqual(await response.json(), { error: "internal_error" });
+    assert.equal((await http.get("/fail-oddly")).status, 500);
+    assert.deepEqual(logs, [
+      { service: "toy", event: "request_failed", method: "GET", path: "/fail", error: "handler broke" },
+      {
+        service: "toy",
+        event: "request_failed",
+        method: "GET",
+        path: "/fail-oddly",
+        error: "not an error",
+      },
+    ]);
+  });
+
+  describe("outage mode", () => {
+    it("answers 503 everywhere but /admin/ while down", async () => {
+      const down = await http.post("/admin/outage", { down: true });
+      assert.deepEqual(await down.json(), { down: true });
+      for (const response of [
+        await http.get("/health"),
+        await http.post("/count", {}),
+        await http.get("/nowhere"),
+      ]) {
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), { error: "service_unavailable" });
+      }
+      assert.equal(ctx.counter, 0);
+      assert.deepEqual(await http.heldTokens(), []);
+
+      assert.deepEqual(await (await http.post("/admin/outage", { down: false })).json(), {
+        down: false,
+      });
+      assert.equal((await http.get("/health")).status, 200);
+    });
+
+    it("refuses a malformed outage request and fields the service does not take", async () => {
+      for (const body of ["{", [true], {}, { down: "yes" }, { down: true, search_lag_ms: 5 }]) {
+        const response = await http.post("/admin/outage", body);
+        assert.equal(response.status, 400, JSON.stringify(body));
+      }
+      assert.equal((await http.get("/health")).status, 200);
+    });
+
+    it("lets a service add its own outage settings", async () => {
+      await service.close();
+      let slowness = 1;
+      await start({
+        fields: ["slowness"],
+        parse: ({ slowness: value }) => {
+          if (typeof value !== "number") {
+            return invalid("slowness must be a number");
+          }
+          const next: number = value;
+          return ok(() => {
+            slowness = next;
+          });
+        },
+        describe: () => ({ slowness }),
+      });
+      const changed = await http.post("/admin/outage", { down: true, slowness: 7 });
+      assert.deepEqual(await changed.json(), { down: true, slowness: 7 });
+      const refused = await http.post("/admin/outage", { down: false, slowness: "x" });
+      assert.equal(refused.status, 400);
+      assert.equal((await http.get("/health")).status, 503);
+    });
+  });
+
+  describe("held replies", () => {
+    it("commits, then replies only once released", async () => {
+      let settled = false;
+      const pending = http.post("/count", {}, { "X-Hold-Reply": "t1" }).then((response) => {
+        settled = true;
+        return response;
+      });
+      await waitFor(async () => (await http.heldTokens()).includes("t1"));
+      assert.equal(ctx.counter, 1);
+      assert.equal(settled, false);
+
+      const release = await http.post("/admin/release", { token: "t1" });
+      assert.deepEqual(await release.json(), { released: true });
+      const response = await pending;
+      assert.equal(response.status, 201);
+      assert.deepEqual(await response.json(), { counter: 1 });
+      assert.deepEqual(await http.heldTokens(), []);
+    });
+
+    it("releases every reply held under one token, and nothing twice", async () => {
+      const first = http.post("/count", {}, { "X-Hold-Reply": "t2" });
+      const second = http.post("/count", {}, { "X-Hold-Reply": "t2" });
+      await waitFor(async () => ctx.counter === 2);
+      await waitFor(async () => (await http.heldTokens()).includes("t2"));
+      await http.post("/admin/release", { token: "t2" });
+      const statuses = (await Promise.all([first, second])).map((response) => response.status);
+      assert.deepEqual(statuses, [201, 201]);
+      const again = await http.post("/admin/release", { token: "t2" });
+      assert.deepEqual(await again.json(), { released: false });
+    });
+
+    it("drops a held reply when the caller hangs up", async () => {
+      const controller = new AbortController();
+      const pending = fetch(`${service.url}/count`, {
+        method: "POST",
+        headers: { "X-Hold-Reply": "t3" },
+        body: "{}",
+        signal: controller.signal,
+      });
+      await waitFor(async () => (await http.heldTokens()).includes("t3"));
+      controller.abort();
+      await assert.rejects(pending, { name: "AbortError" });
+      await waitFor(async () => (await http.heldTokens()).length === 0);
+      assert.equal(ctx.counter, 1);
+    });
+
+    it("never holds a route that is not mutating, and ignores an empty token", async () => {
+      assert.equal((await http.get("/count", { "X-Hold-Reply": "t4" })).status, 200);
+      assert.equal((await http.post("/count", {}, { "X-Hold-Reply": "" })).status, 201);
+    });
+
+    it("holds any mutating route, even a GET", async () => {
+      const pending = http.get("/echo/x", { "X-Hold-Reply": "t5" });
+      await waitFor(async () => (await http.heldTokens()).includes("t5"));
+      await http.post("/admin/release", { token: "t5" });
+      assert.equal((await pending).status, 200);
+    });
+
+    it("drops held replies when the service closes", async () => {
+      const pending = http.post("/count", {}, { "X-Hold-Reply": "t6" });
+      await waitFor(async () => (await http.heldTokens()).includes("t6"));
+      await service.close();
+      await assert.rejects(pending);
+    });
+
+    it("refuses a malformed release request", async () => {
+      for (const body of [{}, { token: "" }, { token: 1 }, { token: "t", more: 1 }, "null", "{"]) {
+        const response = await http.post("/admin/release", body);
+        assert.equal(response.status, 400, JSON.stringify(body));
+      }
+    });
+  });
+
+  describe("bodies", () => {
+    const echoBody: Route<Ctx> = {
+      method: "POST",
+      path: "/body",
+      handler: async ({ req }) => {
+        const body = await readJsonBody(req);
+        return body.ok ? reply(200, { body: body.value }) : body.reply;
+      },
+    };
+
+    it("parses JSON and refuses broken or oversized bodies", async () => {
+      await service.close();
+      service = await startService({
+        name: "toy",
+        port: 0,
+        ctx,
+        routes: [echoBody],
+        log: () => {},
+        onClose: () => {},
+      });
+      http = httpCaller(service.url);
+      assert.deepEqual(await (await http.post("/body", { a: 1 })).json(), { body: { a: 1 } });
+      const broken = await http.post("/body", "{not json");
+      assert.equal(broken.status, 400);
+      assert.deepEqual(await broken.json(), { error: "invalid_json" });
+      const huge = await http.post("/body", JSON.stringify({ a: "x".repeat(1024 * 1024) }));
+      assert.equal(huge.status, 413);
+      assert.deepEqual(await huge.json(), { error: "body_too_large" });
+    });
+  });
+
+  describe("lifecycle", () => {
+    it("runs onClose once, however often close is called", async () => {
+      await service.close();
+      await service.close();
+      assert.equal(closed, 1);
+    });
+
+    it("runs onClose and fails when the port is taken", async () => {
+      const port = Number(new URL(service.url).port);
+      let cleaned = false;
+      await assert.rejects(
+        startService({
+          name: "second",
+          port,
+          ctx,
+          routes,
+          log: () => {},
+          onClose: () => {
+            cleaned = true;
+          },
+        }),
+        /EADDRINUSE/,
+      );
+      assert.equal(cleaned, true);
+    });
+  });
+});
