@@ -1,0 +1,110 @@
+// Starts all four mock services on consecutive ports from SERVICES_BASE_PORT
+// (default 4100), each with its own database under SERVICES_DATA_DIR (default
+// `.afterlife/services`), and prints one JSON line with their URLs.
+
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { logLine, type Logger, type RunningService } from "./kit/http.ts";
+import {
+  closeOnSignals,
+  isMainModule,
+  readInteger,
+  readText,
+  type Env,
+  type ServiceOptions,
+} from "./kit/service.ts";
+import { startInventoryServer } from "./inventory/server.ts";
+import { startMailServer } from "./mail/server.ts";
+import { startPaymentsServer } from "./payments/server.ts";
+import { startShippingServer } from "./shipping/server.ts";
+
+export const DEFAULT_BASE_PORT = 4100;
+export const DEFAULT_DATA_DIR = ".afterlife/services";
+
+/** The services, in port order. */
+export const SERVICE_NAMES = ["payments", "inventory", "shipping", "mail"] as const;
+
+export type ServiceName = (typeof SERVICE_NAMES)[number];
+
+export type ServiceUrls = Record<ServiceName, string>;
+
+export type StartAllConfig = {
+  /** Port of the first service; the others follow. 0 gives every service a free port. */
+  basePort: number;
+  dataDir: string;
+};
+
+export type AllServices = {
+  urls: ServiceUrls;
+  /** Close every service. Calling it again is harmless. */
+  close(): Promise<void>;
+};
+
+export type ServiceStarter = (options: ServiceOptions) => Promise<RunningService>;
+
+export const STARTERS: Readonly<Record<ServiceName, ServiceStarter>> = {
+  payments: startPaymentsServer,
+  inventory: startInventoryServer,
+  shipping: startShippingServer,
+  mail: startMailServer,
+};
+
+/** Settings from `SERVICES_BASE_PORT` and `SERVICES_DATA_DIR`. */
+export function startAllConfigFromEnv(env: Env): StartAllConfig {
+  return {
+    basePort: readInteger(env, "SERVICES_BASE_PORT", DEFAULT_BASE_PORT),
+    dataDir: readText(env, "SERVICES_DATA_DIR", DEFAULT_DATA_DIR),
+  };
+}
+
+/** The port of the service at `index`: consecutive from `basePort`, or free when it is 0. */
+export function servicePort(basePort: number, index: number): number {
+  return basePort === 0 ? 0 : basePort + index;
+}
+
+async function closeAll(services: readonly RunningService[]): Promise<void> {
+  await Promise.all(services.map((service) => service.close()));
+}
+
+/**
+ * Start every service in port order. If one fails to start, the ones already
+ * running are closed before the error is thrown.
+ */
+export async function startAllServices(
+  config: StartAllConfig,
+  log: Logger = logLine,
+  starters: Readonly<Record<ServiceName, ServiceStarter>> = STARTERS,
+): Promise<AllServices> {
+  mkdirSync(config.dataDir, { recursive: true });
+  const started: RunningService[] = [];
+  try {
+    for (const [index, name] of SERVICE_NAMES.entries()) {
+      const port = servicePort(config.basePort, index);
+      const dbPath = join(config.dataDir, `${name}.db`);
+      started.push(await starters[name]({ port, dbPath, log }));
+    }
+  } catch (error) {
+    await closeAll(started);
+    throw error;
+  }
+  const urls = Object.fromEntries(
+    SERVICE_NAMES.map((name, index) => [name, started[index]?.url]),
+  ) as ServiceUrls;
+  let closing: Promise<void> | undefined;
+  return { urls, close: () => (closing ??= closeAll(started)) };
+}
+
+/** Start every service from environment settings and log one line with their URLs. */
+export async function startAllFromEnv(
+  env: Env = process.env,
+  log: Logger = logLine,
+): Promise<AllServices> {
+  const config = startAllConfigFromEnv(env);
+  const services = await startAllServices(config, log);
+  log({ event: "services_started", data_dir: config.dataDir, services: services.urls });
+  return services;
+}
+
+if (isMainModule(import.meta.url)) {
+  closeOnSignals(await startAllFromEnv());
+}
