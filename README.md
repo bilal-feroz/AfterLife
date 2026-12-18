@@ -61,6 +61,18 @@ node --input-type=module -e "import { readFileSync } from 'node:fs'; import { op
 
 with `AFTERLIFE_BASE_BRANCH` set to that branch and `TIRION_PASS_ENV` naming your provider variables. It should print `{ branch, prNumber, sessionId, outcome, costUsd }` and open one pull request. Running it again should reuse the same pull request.
 
+## The Gatekeeper (T10)
+
+`crew/gatekeeper/gate.ts` judges the Surgeon's pull request: `gate({ night, pr, sessionId, job }, { runMatrix })`. Each round it makes sure the branch is pushed and waits, with backoff, for SonarQube Cloud to analyse the head commit (`wait.ts`). The wait polls `api/project_pull_requests/list` until this pull request's own entry names the head commit. It doesn't use the analyses search, because SonarQube Cloud ignores its `pullRequest` filter and answers with the main branch's analyses. Then it reads the quality gate and the new issues through a read-only client (`sonar.ts`), and re-runs the crash matrix for the job on the branch. `runMatrix` is passed in: it returns the matrix rows, and every row that is not `ok` counts as red.
+
+When the gate is OK and the matrix is green, the Gatekeeper squash-merges with `gh pr merge --squash --match-head-commit <sha>`. With `AFTERLIFE_MERGE=human` it labels the pull request `ready-for-human` instead. When either is red, it writes a fix prompt naming the failing conditions, each new issue (rule, `file:line`, message and the rule's rationale) and the red cells. SonarQube Cloud sends anonymous callers no rule description, so without `SONAR_TOKEN` the prompt gives each rule's name, type and severity, SonarQube's messages for it on this pull request, and its page on rules.sonarsource.com (`https://rules.sonarsource.com/typescript/RSPEC-5332/` for `typescript:S5332`). It sends that prompt to the Surgeon's Tirion session through the Surgeon's profile (`--session-id surgeon-<night>-<jobId> --resume-existing`), then commits and pushes the fix and goes round again. After three red rounds, or when SonarQube gives no verdict, it stops and reports that the pull request needs a human.
+
+Every round is saved to `.afterlife/gate/<night>-<pr>.json`, so a restarted crew continues at the right round. Effects run at least once, made safe by looking first: the push compares the remote's commit, a fix commit is found again by its `Gatekeeper-Round` trailer, and the pull request's state is read before it is merged or labelled.
+
+Settings: `SONAR_HOST` (default `https://sonarcloud.io`), `SONAR_PROJECT_KEY` (default `bilal-feroz_AfterLife`, a public project, so no token is needed), `SONAR_TOKEN` (only for private projects), `SONAR_ORGANIZATION` (default: the part of the project key before `_` on SonarQube Cloud), `SONAR_TIMEOUT_MS` (default 30000), `SONAR_WAIT_TIMEOUT_SECONDS` (default 1200), `SONAR_POLL_SECONDS` (first pause, default 5, doubling up to `SONAR_MAX_POLL_SECONDS`, default 60) and `AFTERLIFE_MERGE` (`auto` or `human`). It also reads the Surgeon's settings for Tirion, git and `gh`. The tests use a fake SonarQube built on `node:http` on 127.0.0.1 (`crew/gatekeeper/fake-sonar.ts`).
+
+[`crew/gatekeeper/branch-protection.md`](crew/gatekeeper/branch-protection.md) explains how `main` is protected: the SonarQube check is required, so nothing merges without the quality gate.
+
 ## AI tools used
 
 - **Tirion** (Sonar): the main tool this project is built with.
