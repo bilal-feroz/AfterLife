@@ -107,6 +107,7 @@ async function runInDir(
       html: paths.html,
       red: Object.fromEntries(jobNames.map((job) => [job, redPoints(rows, job)])),
       duplicate_charge_cents: report.totalDuplicateChargeCents,
+      duplicate_shipments: report.totalDuplicateShipments,
     });
     return report;
   } finally {

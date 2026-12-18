@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServiceUrls } from "../services/start-all.ts";
 import type { Charge } from "../services/payments/client.ts";
+import type { Shipment } from "../shop/clients.ts";
 import { startShopFixture, type ShopFixture } from "../shop/testing.ts";
 import type { CrashPointName } from "./crashpoints.ts";
 import type { CrashJob } from "./harness.ts";
@@ -14,6 +15,7 @@ import {
   cellName,
   cellOrder,
   duplicateChargeCents,
+  duplicateShipments,
   MATRIX_ORDER,
   redPoints,
   runCell,
@@ -40,7 +42,18 @@ function charge(id: string, status: Charge["status"], amountCents: number): Char
   };
 }
 
-function snapshotWith(charges: Charge[]): Snapshot {
+function shipment(id: string, status: Shipment["status"]): Shipment {
+  return {
+    id,
+    order_id: "ord_1",
+    address: "London",
+    status,
+    created_at: "2026-01-01T00:00:00.000Z",
+    cancelled_at: null,
+  };
+}
+
+function snapshotWith(charges: Charge[], shipments: Shipment[] = []): Snapshot {
   return {
     orderId: "ord_1",
     order: null,
@@ -49,13 +62,17 @@ function snapshotWith(charges: Charge[]): Snapshot {
     untaggedCharges: [],
     reservations: [],
     stock: null,
-    shipments: [],
+    shipments,
     messages: [],
   };
 }
 
 function row(job: string, point: CrashPointName, ok: boolean): MatrixRow {
-  return { job, point, invariants: [], ok, killed: true, duplicateChargeCents: 0 };
+  return { job, point, invariants: [], ok, killed: true, duplicateChargeCents: 0, duplicateShipments: 0 };
+}
+
+function killedWithoutDuplicates(cell: MatrixRow): boolean {
+  return cell.killed && cell.duplicateChargeCents === 0 && cell.duplicateShipments === 0;
 }
 
 /** Every cell's point, whether it was green, and why it was red, for a readable failure. */
@@ -99,6 +116,20 @@ describe("matrix cells", () => {
         ]),
       ),
       10498,
+    );
+  });
+
+  it("counts the live shipments beyond the first", () => {
+    assert.equal(duplicateShipments(snapshotWith([])), 0);
+    assert.equal(duplicateShipments(snapshotWith([], [shipment("shp_1", "created")])), 0);
+    assert.equal(
+      duplicateShipments(
+        snapshotWith(
+          [],
+          [shipment("shp_1", "created"), shipment("shp_2", "cancelled"), shipment("shp_3", "created")],
+        ),
+      ),
+      1,
     );
   });
 
@@ -165,17 +196,35 @@ describe("runMatrix with real kills", () => {
     assert.deepEqual(brokenInvariants(rows[0]?.invariants ?? []), ["stock-conserved"]);
     assert.deepEqual(brokenInvariants(rows[1]?.invariants ?? []), ["charge-at-most-once", "stock-conserved"]);
     assert.equal(rows[1]?.duplicateChargeCents, MATRIX_ORDER.amountCents);
+    assert.deepEqual(
+      rows.map((cell) => cell.duplicateShipments),
+      [0, 0],
+    );
   });
 
-  it("naive-omega is green except after the charge and before its checkpoint, where it double-charges", async () => {
-    const rows = await run(naiveOmegaJob, ["after-reserve", "after-charge-before-ack", "after-charge"]);
+  it("naive-omega is red only where an effect lands before its checkpoint: it charges or ships twice", async () => {
+    const rows = await run(naiveOmegaJob, [
+      "after-reserve",
+      "after-charge-before-ack",
+      "after-charge",
+      "after-shipment-before-ack",
+    ]);
 
-    assert.deepEqual(redPoints(rows, "naive-omega"), ["after-charge-before-ack"], summary(rows));
+    assert.deepEqual(
+      redPoints(rows, "naive-omega"),
+      ["after-charge-before-ack", "after-shipment-before-ack"],
+      summary(rows),
+    );
     assert.ok(rows.every((cell) => cell.killed), summary(rows));
     assert.deepEqual(brokenInvariants(rows[1]?.invariants ?? []), ["charge-at-most-once"]);
+    assert.deepEqual(brokenInvariants(rows[3]?.invariants ?? []), ["ship-at-most-once"]);
     assert.deepEqual(
       rows.map((cell) => cell.duplicateChargeCents),
-      [0, MATRIX_ORDER.amountCents, 0],
+      [0, MATRIX_ORDER.amountCents, 0, 0],
+    );
+    assert.deepEqual(
+      rows.map((cell) => cell.duplicateShipments),
+      [0, 0, 0, 1],
     );
   });
 
@@ -188,13 +237,13 @@ describe("runMatrix with real kills", () => {
     ]);
 
     assert.deepEqual(redPoints(rows, "afterlife-omega"), [], summary(rows));
-    assert.ok(rows.every((cell) => cell.killed && cell.duplicateChargeCents === 0), summary(rows));
+    assert.ok(rows.every(killedWithoutDuplicates), summary(rows));
   });
 
   it("afterlife-omega is green from the shipment to the end", async () => {
     const rows = await run(afterlifeOmegaJob, ["after-shipment", "after-email", "before-done"]);
 
     assert.deepEqual(redPoints(rows, "afterlife-omega"), [], summary(rows));
-    assert.ok(rows.every((cell) => cell.killed && cell.duplicateChargeCents === 0), summary(rows));
+    assert.ok(rows.every(killedWithoutDuplicates), summary(rows));
   });
 });

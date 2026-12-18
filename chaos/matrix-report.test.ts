@@ -1,16 +1,19 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { CrashPointName } from "./crashpoints.ts";
-import type { InvariantResult } from "./invariants.ts";
+import { INVARIANT_NAMES, type InvariantResult } from "./invariants.ts";
 import {
   buildReport,
+  countWord,
+  duplicatesOf,
   escapeHtml,
   findRow,
   formatDollars,
+  formatShipments,
   redReasons,
   renderHtml,
   renderTable,
-  runningDuplicates,
+  runningTotal,
   verdict,
   type MatrixReport,
 } from "./matrix-report.ts";
@@ -23,15 +26,33 @@ const DOUBLE_CHARGE: InvariantResult[] = [
   { name: "stock-conserved", ok: true, detail: "fine" },
 ];
 
+const DOUBLE_SHIPMENT: InvariantResult[] = [
+  { name: "ship-at-most-once", ok: false, detail: "2 live shipments: shp_1, shp_2" },
+];
+
 function cell(job: string, point: CrashPointName, overrides: Partial<MatrixRow> = {}): MatrixRow {
-  return { job, point, invariants: GREEN, ok: true, killed: true, duplicateChargeCents: 0, ...overrides };
+  return {
+    job,
+    point,
+    invariants: GREEN,
+    ok: true,
+    killed: true,
+    duplicateChargeCents: 0,
+    duplicateShipments: 0,
+    ...overrides,
+  };
 }
 
 const ROWS: MatrixRow[] = [
   cell("legacy", "after-reserve", { ok: false, invariants: DOUBLE_CHARGE, duplicateChargeCents: 9998 }),
   cell("naive-omega", "after-reserve"),
-  cell("legacy", "after-charge", { ok: false, invariants: DOUBLE_CHARGE, duplicateChargeCents: 9998 }),
-  cell("naive-omega", "after-charge", { ok: false, invariants: DOUBLE_CHARGE, duplicateChargeCents: 9998 }),
+  cell("legacy", "after-charge", {
+    ok: false,
+    invariants: [...DOUBLE_CHARGE, ...DOUBLE_SHIPMENT],
+    duplicateChargeCents: 9998,
+    duplicateShipments: 1,
+  }),
+  cell("naive-omega", "after-charge", { ok: false, invariants: DOUBLE_SHIPMENT, duplicateShipments: 1 }),
 ];
 
 function report(rows: MatrixRow[] = ROWS, jobs = ["legacy", "naive-omega"]): MatrixReport {
@@ -39,13 +60,15 @@ function report(rows: MatrixRow[] = ROWS, jobs = ["legacy", "naive-omega"]): Mat
 }
 
 describe("buildReport", () => {
-  it("keeps the rows and totals the duplicate charges per job and overall", () => {
+  it("keeps the rows and totals the duplicate charges and shipments per job and overall", () => {
     const built = report();
     assert.deepEqual(built.jobs, ["legacy", "naive-omega"]);
     assert.deepEqual(built.points, ["after-reserve", "after-charge"]);
     assert.equal(built.rows.length, 4);
-    assert.deepEqual(built.duplicateChargeCents, { legacy: 19996, "naive-omega": 9998 });
-    assert.equal(built.totalDuplicateChargeCents, 29994);
+    assert.deepEqual(built.duplicateChargeCents, { legacy: 19996, "naive-omega": 0 });
+    assert.equal(built.totalDuplicateChargeCents, 19996);
+    assert.deepEqual(built.duplicateShipments, { legacy: 1, "naive-omega": 1 });
+    assert.equal(built.totalDuplicateShipments, 2);
     assert.equal(findRow(built, "naive-omega", "after-charge"), ROWS[3]);
     assert.equal(findRow(built, "afterlife-omega", "after-charge"), undefined);
   });
@@ -56,6 +79,29 @@ describe("formatDollars", () => {
     assert.equal(formatDollars(0), "$0.00");
     assert.equal(formatDollars(9998), "$99.98");
     assert.equal(formatDollars(29994), "$299.94");
+  });
+});
+
+describe("formatShipments and countWord", () => {
+  it("counts shipments in words a reader expects", () => {
+    assert.equal(formatShipments(1), "1 shipment");
+    assert.equal(formatShipments(2), "2 shipments");
+  });
+
+  it("spells small counts, and says how many invariants there are", () => {
+    assert.equal(countWord(0), "zero");
+    assert.equal(countWord(7), "seven");
+    assert.equal(countWord(11), "11");
+    assert.equal(countWord(INVARIANT_NAMES.length), "seven");
+  });
+});
+
+describe("duplicatesOf", () => {
+  it("says what a cell duplicated, and nothing when it duplicated nothing", () => {
+    assert.equal(duplicatesOf(cell("legacy", "after-reserve")), "");
+    assert.equal(duplicatesOf(ROWS[0] ?? cell("x", "after-reserve")), "+$99.98");
+    assert.equal(duplicatesOf(ROWS[2] ?? cell("x", "after-reserve")), "+$99.98, +1 shipment");
+    assert.equal(duplicatesOf(cell("naive-omega", "after-email", { duplicateShipments: 2 })), "+2 shipments");
   });
 });
 
@@ -76,37 +122,56 @@ describe("verdict and redReasons", () => {
   });
 });
 
-describe("runningDuplicates", () => {
+describe("runningTotal", () => {
   it("adds up each job's duplicate charges down the crash points", () => {
-    assert.deepEqual(runningDuplicates(report(), "legacy"), [9998, 19996]);
-    assert.deepEqual(runningDuplicates(report(), "naive-omega"), [0, 9998]);
-    assert.deepEqual(runningDuplicates(report(), "afterlife-omega"), [0, 0]);
+    assert.deepEqual(runningTotal(report(), "legacy", "duplicateChargeCents"), [9998, 19996]);
+    assert.deepEqual(runningTotal(report(), "naive-omega", "duplicateChargeCents"), [0, 0]);
+    assert.deepEqual(runningTotal(report(), "afterlife-omega", "duplicateChargeCents"), [0, 0]);
+  });
+
+  it("adds up each job's duplicate shipments down the crash points", () => {
+    assert.deepEqual(runningTotal(report(), "legacy", "duplicateShipments"), [0, 1]);
+    assert.deepEqual(runningTotal(report(), "naive-omega", "duplicateShipments"), [0, 1]);
   });
 });
 
 describe("renderTable", () => {
-  it("prints one line per crash point, one column per job, and the totals", () => {
+  it("prints one line per crash point, one column per job, and both totals", () => {
     const lines = renderTable(report()).trimEnd().split("\n");
-    assert.equal(lines.length, 6);
+    assert.equal(lines.length, 7);
     assert.match(lines[0] ?? "", /^crash point\s+\| legacy\s+\| naive-omega$/);
     assert.match(lines[1] ?? "", /^-+-\+-/);
-    assert.match(lines[2] ?? "", /^after-reserve\s+\| RED: charge-at-most-once \(\+\$99\.98\) \| green$/);
-    assert.match(lines[3] ?? "", /^after-charge\s+\| RED: .* \| RED: charge-at-most-once \(\+\$99\.98\)$/);
-    assert.match(lines[5] ?? "", /^duplicate charges\s+\| \$199\.96\s+\| \$99\.98$/);
+    assert.match(lines[2] ?? "", /^after-reserve\s+\| RED: charge-at-most-once \(\+\$99\.98\)\s+\| green$/);
+    assert.match(
+      lines[3] ?? "",
+      /^after-charge\s+\| RED: charge-at-most-once, ship-at-most-once \(\+\$99\.98, \+1 shipment\) \| RED: ship-at-most-once \(\+1 shipment\)$/,
+    );
+    assert.match(lines[4] ?? "", /^-+-\+-/);
+    assert.match(lines[5] ?? "", /^duplicate charges\s+\| \$199\.96\s+\| \$0\.00$/);
+    assert.match(lines[6] ?? "", /^duplicate shipments \| 1\s+\| 1$/);
   });
 });
 
 describe("renderHtml", () => {
-  it("draws a red/green grid with jobs as columns, points as rows and a running dollar count", () => {
+  it("draws a red/green grid with jobs as columns, points as rows and running duplicate counts", () => {
     const html = renderHtml(report());
     assert.match(html, /^<!doctype html>/);
+    assert.match(html, /checks the seven invariants\./);
     assert.match(html, /<thead><tr><th scope="col">Crash point<\/th><th scope="col">legacy<\/th><th scope="col">naive-omega<\/th><\/tr><\/thead>/);
     assert.match(html, /<tr><th scope="row">after-reserve<\/th><td class="red">/);
-    assert.match(html, /<td class="green"><strong>green<\/strong><div class="running">duplicate charges so far: \$0\.00<\/div><\/td>/);
+    assert.match(
+      html,
+      /<td class="green"><strong>green<\/strong><div class="running">duplicate charges so far: \$0\.00; duplicate shipments so far: 0<\/div><\/td>/,
+    );
     assert.match(html, /<b>charge-at-most-once<\/b>: 2 live charges: ch_1, ch_2/);
-    assert.match(html, /duplicate charges so far: \$199\.96/);
-    assert.match(html, /<tfoot><tr><th scope="row">Duplicate charges<\/th><td>\$199\.96<\/td><td>\$99\.98<\/td><\/tr><\/tfoot>/);
-    assert.match(html, /Duplicate charges across the matrix: \$299\.94/);
+    assert.match(html, /<b>ship-at-most-once<\/b>: 2 live shipments: shp_1, shp_2/);
+    assert.match(html, /duplicate charges so far: \$199\.96; duplicate shipments so far: 1/);
+    assert.match(html, /duplicate charges so far: \$0\.00; duplicate shipments so far: 1/);
+    assert.match(
+      html,
+      /<tfoot>\n<tr><th scope="row">Duplicate charges<\/th><td>\$199\.96<\/td><td>\$0\.00<\/td><\/tr>\n<tr><th scope="row">Duplicate shipments<\/th><td>1<\/td><td>1<\/td><\/tr>\n<\/tfoot>/,
+    );
+    assert.match(html, /Duplicate charges across the matrix: \$199\.96\. Duplicate shipments across the matrix: 2\./);
   });
 
   it("shows errors, cells that were not run, and jobs that were never killed", () => {

@@ -1,10 +1,10 @@
 // The crash matrix as a report: plain data for JSON, a text table for the
 // terminal, and an HTML grid with the jobs as columns, the crash points as
-// rows, and a running count of duplicate charges in dollars. Every function
-// here is pure.
+// rows, and a running count of duplicate charges in dollars and of duplicate
+// shipments. Every function here is pure.
 
 import type { CrashPointName } from "./crashpoints.ts";
-import { brokenInvariants } from "./invariants.ts";
+import { brokenInvariants, INVARIANT_NAMES } from "./invariants.ts";
 import type { MatrixRow } from "./matrix.ts";
 
 export type MatrixReport = {
@@ -16,10 +16,21 @@ export type MatrixReport = {
   duplicateChargeCents: Record<string, number>;
   /** Duplicate charges across the whole matrix, in cents. */
   totalDuplicateChargeCents: number;
+  /** Duplicate shipments per job across its cells. */
+  duplicateShipments: Record<string, number>;
+  /** Duplicate shipments across the whole matrix. */
+  totalDuplicateShipments: number;
 };
 
-function sumDuplicates(rows: readonly MatrixRow[]): number {
-  return rows.reduce((sum, row) => sum + row.duplicateChargeCents, 0);
+/** What the report adds up from each cell. */
+export type DuplicateMeasure = "duplicateChargeCents" | "duplicateShipments";
+
+function sumOf(rows: readonly MatrixRow[], measure: DuplicateMeasure): number {
+  return rows.reduce((sum, row) => sum + row[measure], 0);
+}
+
+function perJob(rows: readonly MatrixRow[], jobs: readonly string[], measure: DuplicateMeasure): Record<string, number> {
+  return Object.fromEntries(jobs.map((job) => [job, sumOf(rows.filter((row) => row.job === job), measure)]));
 }
 
 export function buildReport(
@@ -33,16 +44,28 @@ export function buildReport(
     jobs: [...jobs],
     points: [...points],
     rows: [...rows],
-    duplicateChargeCents: Object.fromEntries(
-      jobs.map((job) => [job, sumDuplicates(rows.filter((row) => row.job === job))]),
-    ),
-    totalDuplicateChargeCents: sumDuplicates(rows),
+    duplicateChargeCents: perJob(rows, jobs, "duplicateChargeCents"),
+    totalDuplicateChargeCents: sumOf(rows, "duplicateChargeCents"),
+    duplicateShipments: perJob(rows, jobs, "duplicateShipments"),
+    totalDuplicateShipments: sumOf(rows, "duplicateShipments"),
   };
 }
 
 /** `$99.98`. */
 export function formatDollars(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
+}
+
+/** `1 shipment`, `2 shipments`. */
+export function formatShipments(count: number): string {
+  return `${count} shipment${count === 1 ? "" : "s"}`;
+}
+
+const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+/** `seven` for 7; digits past ten. */
+export function countWord(count: number): string {
+  return NUMBER_WORDS[count] ?? String(count);
 }
 
 export function findRow(report: MatrixReport, job: string, point: CrashPointName): MatrixRow | undefined {
@@ -66,19 +89,28 @@ export function verdict(row: MatrixRow | undefined): string {
   return row.ok ? "green" : `RED: ${redReasons(row).join(", ")}`;
 }
 
-/** Duplicate charges of `job` so far, down the crash points, in cents. */
-export function runningDuplicates(report: MatrixReport, job: string): number[] {
+/** `measure` of `job` so far, down the crash points: duplicate charges in cents, or duplicate shipments. */
+export function runningTotal(report: MatrixReport, job: string, measure: DuplicateMeasure): number[] {
   let total = 0;
   return report.points.map((point) => {
-    total += findRow(report, job, point)?.duplicateChargeCents ?? 0;
+    total += findRow(report, job, point)?.[measure] ?? 0;
     return total;
   });
 }
 
+/** What a cell duplicated, e.g. `+$99.98, +1 shipment`; empty when nothing was. */
+export function duplicatesOf(row: MatrixRow): string {
+  const parts = [
+    ...(row.duplicateChargeCents === 0 ? [] : [`+${formatDollars(row.duplicateChargeCents)}`]),
+    ...(row.duplicateShipments === 0 ? [] : [`+${formatShipments(row.duplicateShipments)}`]),
+  ];
+  return parts.join(", ");
+}
+
 function textCell(row: MatrixRow | undefined): string {
   const text = verdict(row);
-  const extra = row === undefined || row.duplicateChargeCents === 0 ? "" : ` (+${formatDollars(row.duplicateChargeCents)})`;
-  return `${text}${extra}`;
+  const extra = row === undefined ? "" : duplicatesOf(row);
+  return extra === "" ? text : `${text} (${extra})`;
 }
 
 function padRow(cells: readonly string[], widths: readonly number[]): string {
@@ -93,15 +125,14 @@ export function renderTable(report: MatrixReport): string {
     ...report.jobs.map((job) => textCell(findRow(report, job, point))),
   ]);
   const totals = [
-    "duplicate charges",
-    ...report.jobs.map((job) => formatDollars(report.duplicateChargeCents[job] ?? 0)),
+    ["duplicate charges", ...report.jobs.map((job) => formatDollars(report.duplicateChargeCents[job] ?? 0))],
+    ["duplicate shipments", ...report.jobs.map((job) => String(report.duplicateShipments[job] ?? 0))],
   ];
-  const lines = [header, ...body, totals];
+  const lines = [header, ...body, ...totals];
   const widths = header.map((_, column) => Math.max(...lines.map((line) => (line[column] ?? "").length)));
   const rule = widths.map((width) => "-".repeat(width)).join("-+-");
-  return [padRow(header, widths), rule, ...body.map((line) => padRow(line, widths)), rule, padRow(totals, widths)]
-    .join("\n")
-    .concat("\n");
+  const pad = (line: readonly string[]): string => padRow(line, widths);
+  return [pad(header), rule, ...body.map(pad), rule, ...totals.map(pad)].join("\n").concat("\n");
 }
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = {
@@ -129,26 +160,40 @@ function cellDetails(row: MatrixRow): string {
   return lines.length === 0 ? "" : `<ul>${lines.join("")}</ul>`;
 }
 
-function htmlCell(row: MatrixRow | undefined, running: number): string {
+/** A job's running totals down the crash points. */
+type Running = { chargeCents: readonly number[]; shipments: readonly number[] };
+
+function runningOf(report: MatrixReport, job: string): Running {
+  return {
+    chargeCents: runningTotal(report, job, "duplicateChargeCents"),
+    shipments: runningTotal(report, job, "duplicateShipments"),
+  };
+}
+
+function runningLine(running: Running | undefined, index: number): string {
+  const cents = formatDollars(running?.chargeCents[index] ?? 0);
+  const shipments = running?.shipments[index] ?? 0;
+  return `<div class="running">duplicate charges so far: ${cents}; duplicate shipments so far: ${shipments}</div>`;
+}
+
+function htmlCell(row: MatrixRow | undefined, running: string): string {
   if (row === undefined) {
     return '<td class="none">not run</td>';
   }
   const status = row.ok ? "green" : "red";
   const label = row.error === undefined ? status : "error";
-  return [
-    `<td class="${status}">`,
-    `<strong>${label}</strong>`,
-    cellDetails(row),
-    `<div class="running">duplicate charges so far: ${formatDollars(running)}</div>`,
-    "</td>",
-  ].join("");
+  return [`<td class="${status}">`, `<strong>${label}</strong>`, cellDetails(row), running, "</td>"].join("");
 }
 
-function htmlRow(report: MatrixReport, point: CrashPointName, index: number, running: readonly number[][]): string {
+function htmlRow(report: MatrixReport, point: CrashPointName, index: number, running: readonly Running[]): string {
   const cells = report.jobs.map((job, column) =>
-    htmlCell(findRow(report, job, point), running[column]?.[index] ?? 0),
+    htmlCell(findRow(report, job, point), runningLine(running[column], index)),
   );
   return `<tr><th scope="row">${escapeHtml(point)}</th>${cells.join("")}</tr>`;
+}
+
+function totalsRow(label: string, cells: readonly string[]): string {
+  return `<tr><th scope="row">${label}</th>${cells.map((text) => `<td>${text}</td>`).join("")}</tr>`;
 }
 
 const STYLE = `
@@ -165,12 +210,18 @@ tfoot th, tfoot td { font-weight: bold; }
 
 /** The matrix as a standalone HTML page: a red/green grid, jobs as columns, crash points as rows. */
 export function renderHtml(report: MatrixReport): string {
-  const running = report.jobs.map((job) => runningDuplicates(report, job));
+  const running = report.jobs.map((job) => runningOf(report, job));
   const head = report.jobs.map((job) => `<th scope="col">${escapeHtml(job)}</th>`).join("");
   const body = report.points.map((point, index) => htmlRow(report, point, index, running)).join("\n");
-  const totals = report.jobs
-    .map((job) => `<td>${formatDollars(report.duplicateChargeCents[job] ?? 0)}</td>`)
-    .join("");
+  const chargeTotals = totalsRow(
+    "Duplicate charges",
+    report.jobs.map((job) => formatDollars(report.duplicateChargeCents[job] ?? 0)),
+  );
+  const shipmentTotals = totalsRow(
+    "Duplicate shipments",
+    report.jobs.map((job) => String(report.duplicateShipments[job] ?? 0)),
+  );
+  const invariantCount = countWord(INVARIANT_NAMES.length);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -180,15 +231,18 @@ export function renderHtml(report: MatrixReport): string {
 </head>
 <body>
 <h1>Crash matrix</h1>
-<p>Generated ${escapeHtml(report.generatedAt)}. Each cell kills the job with SIGKILL at the crash point, runs the job's own restart path, and checks the six invariants.</p>
+<p>Generated ${escapeHtml(report.generatedAt)}. Each cell kills the job with SIGKILL at the crash point, runs the job's own restart path, and checks the ${invariantCount} invariants.</p>
 <table>
 <thead><tr><th scope="col">Crash point</th>${head}</tr></thead>
 <tbody>
 ${body}
 </tbody>
-<tfoot><tr><th scope="row">Duplicate charges</th>${totals}</tr></tfoot>
+<tfoot>
+${chargeTotals}
+${shipmentTotals}
+</tfoot>
 </table>
-<p>Duplicate charges across the matrix: ${formatDollars(report.totalDuplicateChargeCents)}</p>
+<p>Duplicate charges across the matrix: ${formatDollars(report.totalDuplicateChargeCents)}. Duplicate shipments across the matrix: ${report.totalDuplicateShipments}.</p>
 </body>
 </html>
 `;
