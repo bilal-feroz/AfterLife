@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { listen } from "../kit/http.ts";
 import { createPaymentsClient, PaymentsApiError, type PaymentsClient } from "./client.ts";
 import { startPaymentsServer, type PaymentsServer } from "./server.ts";
 
@@ -161,8 +161,7 @@ describe("payments client against a broken upstream", () => {
       }
       res.writeHead(500).end();
     });
-    await new Promise<void>((resolveListen) => upstream.listen(0, "127.0.0.1", resolveListen));
-    const { port } = upstream.address() as AddressInfo;
+    const port = await listen(upstream, 0);
     client = createPaymentsClient(`http://127.0.0.1:${port}`);
   });
 

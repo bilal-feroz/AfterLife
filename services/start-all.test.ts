@@ -9,6 +9,7 @@ import type { LogEntry, RunningService } from "./kit/http.ts";
 import {
   DEFAULT_BASE_PORT,
   DEFAULT_DATA_DIR,
+  requireFetchableBasePort,
   SERVICE_NAMES,
   servicePort,
   startAllConfigFromEnv,
@@ -120,6 +121,27 @@ describe("startAllServices", () => {
     assert.deepEqual(ports, [4200, 4201, 4202, 4203]);
     assert.equal(services.urls.mail, "http://127.0.0.1:4203");
     await services.close();
+  });
+
+  it("refuses a base port that puts a service on a port fetch refuses to connect to, before anything starts", async () => {
+    assert.equal(requireFetchableBasePort(0), 0);
+    assert.equal(requireFetchableBasePort(DEFAULT_BASE_PORT), DEFAULT_BASE_PORT);
+    assert.throws(
+      () => requireFetchableBasePort(10_078),
+      /^RangeError: SERVICES_BASE_PORT 10078 puts the shipping service on port 10080, which fetch refuses to connect to \(a bad port in the Fetch standard\); choose another base port$/,
+    );
+    const started: number[] = [];
+    const fake: ServiceStarter = async (options) => {
+      started.push(options.port);
+      return { url: `http://127.0.0.1:${options.port}`, close: async () => {} } satisfies RunningService;
+    };
+    const dataDir = join(dir, "services");
+    await assert.rejects(
+      startAllServices({ basePort: 5997, dataDir }, () => {}, { payments: fake, inventory: fake, shipping: fake, mail: fake }),
+      /SERVICES_BASE_PORT 5997 puts the mail service on port 6000/,
+    );
+    assert.deepEqual(started, [], "no service started");
+    assert.equal(existsSync(dataDir), false, "nothing was made");
   });
 });
 

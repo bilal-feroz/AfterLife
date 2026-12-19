@@ -19,6 +19,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { ModelProvider } from "@future-agi/omega-core";
+import { connectRetryPolicyFromEnv, fetchRetryingConnect, type ConnectRetryPolicy } from "../../services/kit/connect-retry.ts";
 import { errorMessage } from "../../services/kit/http.ts";
 import { now } from "../../shop/clock.ts";
 import { requireNight } from "../coroner/manifest.ts";
@@ -35,6 +36,10 @@ export const WEBHOOK_ENV = "DISCORD_WEBHOOK_URL";
 /** `off` turns the voice pass off; unset or `on` keeps it. */
 export const VOICE_ENV = "MORNING_REPORT_VOICE";
 export const DISCORD_TIMEOUT_MS = 10_000;
+/** Names Discord in the connect retries' log lines. */
+export const DISCORD_SERVICE = "discord";
+/** What a connect retry's log line gives as the webhook's path, which is a secret. */
+export const WEBHOOK_LOG_PATH = "(the webhook; its path is a secret)";
 
 export type Fetch = typeof fetch;
 
@@ -45,6 +50,12 @@ export type ReportOptions = {
   env?: Env;
   /** Posts to Discord. Default the global fetch. */
   fetch?: Fetch;
+  /**
+   * How the Discord post is tried again when its connect failed; the post has
+   * no idempotency key, so a connection lost after sending is never tried
+   * again. Default: CREW_CONNECT_RETRIES from `env`.
+   */
+  connectRetry?: ConnectRetryPolicy;
   /** The voice's model; null skips the voice pass. Default: clerkModel, unless MORNING_REPORT_VOICE is `off`. */
   model?: ModelProvider | null;
   /** Gets one JSON-ready object per log line. Default: one JSON line on stdout. */
@@ -114,17 +125,42 @@ async function postedAt(path: string): Promise<string | undefined> {
   }
 }
 
-/** What a post to Discord needs: the webhook's setting, fetch, the log, and where the post is recorded. */
-export type DiscordContext = { env: Env; fetch: Fetch; log: ClerkLog; recordPath: string };
+/**
+ * What a post to Discord needs: the webhook's setting, fetch, the log, where
+ * the post is recorded, and how a post whose connect failed is tried again
+ * (none when `connectRetry` is unset).
+ */
+export type DiscordContext = { env: Env; fetch: Fetch; log: ClerkLog; recordPath: string; connectRetry?: ConnectRetryPolicy };
+
+/**
+ * POST to the webhook. With a policy, a post whose connect failed is tried
+ * again: it never reached Discord. It carries no idempotency key, so one whose
+ * connection was lost after sending is not, as Discord may have posted it.
+ */
+async function post(url: URL, init: RequestInit, ctx: DiscordContext): Promise<Response> {
+  if (ctx.connectRetry === undefined) {
+    return await ctx.fetch(url, init);
+  }
+  return await fetchRetryingConnect(url, init, {
+    ...ctx.connectRetry,
+    service: DISCORD_SERVICE,
+    logPath: WEBHOOK_LOG_PATH,
+    fetch: ctx.fetch,
+  });
+}
 
 async function send(url: URL, short: string, ctx: DiscordContext): Promise<DiscordOutcome> {
-  const response = await ctx.fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    // Nothing in the report may ping anyone.
-    body: JSON.stringify({ content: discordContent(short), allowed_mentions: { parse: [] } }),
-    signal: AbortSignal.timeout(DISCORD_TIMEOUT_MS),
-  });
+  const response = await post(
+    url,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      // Nothing in the report may ping anyone.
+      body: JSON.stringify({ content: discordContent(short), allowed_mentions: { parse: [] } }),
+      signal: AbortSignal.timeout(DISCORD_TIMEOUT_MS),
+    },
+    ctx,
+  );
   await response.arrayBuffer();
   if (!response.ok) {
     return { status: "failed", reason: `Discord answered ${response.status}` };
@@ -180,6 +216,8 @@ export async function writeMorningReport(
   const renderer = rendererFor(env);
   const timeZone = timeZoneFrom(env);
   const model = options.model === undefined ? voiceModelFor(env) : options.model;
+  // Read with the other settings, before anything is written, so a bad CREW_CONNECT_RETRIES stops the report at once.
+  const connectRetry = options.connectRetry ?? connectRetryPolicyFromEnv(env, options.log ?? logLine);
   const rendered = renderer.render(facts, { timeZone });
   const report = model === null ? rendered : await applyVoice(rendered, facts, { model, log, timeZone });
   const dir = options.dir ?? DEFAULT_REPORT_DIR;
@@ -193,6 +231,7 @@ export async function writeMorningReport(
     fetch: options.fetch ?? fetch,
     log,
     recordPath: paths.discord,
+    connectRetry,
   });
   return { ...report, night, style: renderer.name, timeZone, paths, discord };
 }
@@ -225,6 +264,7 @@ export async function runReportScript(args: readonly string[], options: ScriptOp
     fetch: options.fetch,
     model: options.model,
     log: options.log,
+    connectRetry: options.connectRetry,
   });
 }
 

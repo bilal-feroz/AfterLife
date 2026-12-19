@@ -19,6 +19,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { LeasedWork, WorkQueue, WorkQueueItem } from "@future-agi/omega-core";
 import type { CrashpointHooks } from "../../chaos/crashpoints.ts";
+import { connectRetryPolicyFromEnv } from "../../services/kit/connect-retry.ts";
 import { errorMessage, logLine, type Logger } from "../../services/kit/http.ts";
 import { ensureParentDir, isMainModule, readInteger, readText, type Env } from "../../services/kit/service.ts";
 import type { ServiceUrls } from "../../services/start-all.ts";
@@ -255,16 +256,22 @@ export function drainConfigFromEnv(env: Env): DrainConfig {
   };
 }
 
-/** Open the shop database and the queue the environment names, drain once, and close both. */
+/**
+ * Open the shop database and the queue the environment names, drain once, and
+ * close both. The service clients try a call again after a dropped connection,
+ * as CREW_CONNECT_RETRIES says (services/kit/connect-retry.ts).
+ */
 export async function drainFromEnv(env: Env, log: Logger): Promise<DrainSummary> {
   const config = drainConfigFromEnv(env);
+  // Read before anything opens, so a bad setting stops the drain at once.
+  const connectRetry = connectRetryPolicyFromEnv(env, log);
   ensureParentDir(config.dbPath);
   const db = openShopDb(config.dbPath);
   const queue = openResurrectorQueue(config.queuePath);
   try {
     return await drain({
       db,
-      clients: createServiceClients(config.urls),
+      clients: createServiceClients(config.urls, { connectRetry }),
       dir: config.dir,
       queue,
       retryInMs: config.retryInMs,

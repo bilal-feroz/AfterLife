@@ -8,10 +8,11 @@
 //   crew      crew/scheduler.ts      the sweep-and-resurrect cycle, and the night once per night window
 //
 // All four share one shop database (SHOP_DB, default `.afterlife/shop.db`) and
-// the services' URLs. Before it starts anything, night-shift binds each of the
-// four service ports on 127.0.0.1 and closes it again: when one cannot be
-// bound, it exits with code 2 and one plain message on stderr naming the port,
-// the error and the fix (SERVICES_BASE_PORT). The services start first, and
+// the services' URLs. Before it starts anything, night-shift checks that none
+// of the four service ports is one fetch refuses to connect to (a bad port in
+// the Fetch standard), then binds each on 127.0.0.1 and closes it again: when
+// one is refused or cannot be bound, it exits with code 2 and one plain message
+// on stderr naming the port, the error and the fix (SERVICES_BASE_PORT). The services start first, and
 // the others start only once all four answer `GET /health`, however long that
 // takes: night-shift logs to the night's log when the wait starts, and once a
 // minute after that with the services' last death's cause. SIGINT or SIGTERM
@@ -64,7 +65,16 @@ import { nightLog, nightLogPaths, RUNS_DIR } from "./crew/log.ts";
 import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV } from "./crew/night.ts";
 import { nightAtMsFromEnv, requireNightOfTime } from "./crew/night-window.ts";
 import { execCommand, type Exec } from "./crew/surgeon/exec.ts";
-import { errorMessage, HOST, isRecord, logLine, loopbackUrl, type LogEntry, type Logger } from "./services/kit/http.ts";
+import {
+  errorMessage,
+  HOST,
+  isFetchBadPort,
+  isRecord,
+  logLine,
+  loopbackUrl,
+  type LogEntry,
+  type Logger,
+} from "./services/kit/http.ts";
 import { isMainModule, readInteger, readText, type Env } from "./services/kit/service.ts";
 import { DEFAULT_BASE_PORT, DEFAULT_DATA_DIR, SERVICE_NAMES, type ServiceUrls } from "./services/start-all.ts";
 import { now as shopNow } from "./shop/clock.ts";
@@ -678,8 +688,16 @@ export async function servicesAnswer(urls: ServiceUrls): Promise<boolean> {
 // ---------------------------------------------------------------------------
 // The service ports, before anything starts
 
-/** A port that cannot be bound, and why. */
+/** A port that cannot be bound, or that fetch refuses to connect to, and why. */
 export type PortProblem = { port: number; code: string; message: string };
+
+/** The code of a PortProblem for a port fetch refuses to connect to (FETCH_BAD_PORTS in services/kit/http.ts). */
+export const BAD_PORT_CODE = "BAD_PORT";
+
+/** The problem with a port fetch refuses to connect to: binding it would work, but nothing could reach a service there. */
+export function badPortProblem(port: number): PortProblem {
+  return { port, code: BAD_PORT_CODE, message: "fetch refuses to connect to it: it is a bad port in the Fetch standard" };
+}
 
 /** The four service ports from `basePort`, in services/start-all.ts's order. */
 export function servicePorts(basePort: number): number[] {
@@ -699,8 +717,16 @@ export function tryBind(port: number, host: string = HOST): Promise<PortProblem 
   });
 }
 
-/** The first of `ports` that cannot be bound on 127.0.0.1, tried in order; undefined when all of them can. */
+/**
+ * The first of `ports` that fetch refuses to connect to, before any is bound;
+ * else the first that cannot be bound on 127.0.0.1, tried in order; undefined
+ * when all of them can be used.
+ */
 export async function firstPortProblem(ports: readonly number[]): Promise<PortProblem | undefined> {
+  const bad = ports.find(isFetchBadPort);
+  if (bad !== undefined) {
+    return badPortProblem(bad);
+  }
   for (const port of ports) {
     const problem = await tryBind(port);
     if (problem !== undefined) {
@@ -712,8 +738,12 @@ export async function firstPortProblem(ports: readonly number[]): Promise<PortPr
 
 /** One plain message: the port, the error, and the fix, SERVICES_BASE_PORT; on Windows, for EACCES, where to see the reserved ports. */
 export function portProblemMessage(problem: PortProblem, platform: NodeJS.Platform = process.platform): string {
+  const what =
+    problem.code === BAD_PORT_CODE
+      ? `the services need port ${problem.port} on ${HOST}, which fetch refuses to connect to (a bad port in the Fetch standard), so nothing in the shop could reach a service there.`
+      : `the services need port ${problem.port} on ${HOST}, and binding it failed with ${problem.code} (${problem.message}).`;
   const sentences = [
-    `night-shift cannot start: the services need port ${problem.port} on ${HOST}, and binding it failed with ${problem.code} (${problem.message}).`,
+    `night-shift cannot start: ${what}`,
     "Set SERVICES_BASE_PORT to a port where it and the three after it are free, for example SERVICES_BASE_PORT=5100.",
   ];
   if (problem.code === "EADDRINUSE") {
@@ -725,7 +755,7 @@ export function portProblemMessage(problem: PortProblem, platform: NodeJS.Platfo
   return sentences.join(" ");
 }
 
-/** The message to exit with when one of the four service ports from `basePort` cannot be bound; undefined when all can. */
+/** The message to exit with when one of the four service ports from `basePort` is refused by fetch or cannot be bound; undefined when all can be used. */
 export async function checkServicePorts(basePort: number, platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
   const problem = await firstPortProblem(servicePorts(basePort));
   return problem === undefined ? undefined : portProblemMessage(problem, platform);

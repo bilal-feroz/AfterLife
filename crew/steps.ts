@@ -22,6 +22,7 @@ import { CRASH_POINTS, type CrashPointName } from "../chaos/crashpoints.ts";
 import type { CrashJob } from "../chaos/harness.ts";
 import { matrixCliConfigFromEnv } from "../chaos/matrix-cli.ts";
 import { runMatrix, type MatrixRow } from "../chaos/matrix.ts";
+import { connectRetryPolicyFromEnv, type ConnectRetryPolicy } from "../services/kit/connect-retry.ts";
 import { logLine, type Logger } from "../services/kit/http.ts";
 import { ensureParentDir, type Env } from "../services/kit/service.ts";
 import { startAllServices, type ServiceUrls } from "../services/start-all.ts";
@@ -64,6 +65,11 @@ export type NightConfig = {
   matrixPoints: readonly CrashPointName[];
   /** Gets the modules' own JSON log lines. */
   log: Logger;
+  /**
+   * How the crew's service clients try a call again after a dropped connection
+   * (CREW_CONNECT_RETRIES). Unset: one try per call.
+   */
+  connectRetry?: ConnectRetryPolicy;
   /** Explains the Coroner's decisions. Default: the Coroner's own (coronerModel). */
   coronerModel?: ModelProvider;
   /** The Night Clerk's voice; null skips it. Default: the Clerk's own (MORNING_REPORT_VOICE, clerkModel). */
@@ -74,8 +80,9 @@ export type NightConfig = {
  * The night's settings: AFTERLIFE_LIVE, the shop's and the Resurrector's
  * (SHOP_DB, the service URLs, DURABLE_DIR, RESURRECTOR_QUEUE,
  * RESURRECTOR_RETRY_MS), CORONER_STUCK_AFTER_MS (else the Coroner's
- * DEFAULT_STUCK_AFTER_MS) and the matrix's (MATRIX_JOBS, MATRIX_POINTS).
- * Relative paths are taken from `root`.
+ * DEFAULT_STUCK_AFTER_MS), the matrix's (MATRIX_JOBS, MATRIX_POINTS) and
+ * CREW_CONNECT_RETRIES (default 3), which the sweep's and the Resurrector's
+ * service clients follow. Relative paths are taken from `root`.
  */
 export function nightConfigFromEnv(env: Env, root: string, log: Logger = logLine): NightConfig {
   const shop = drainConfigFromEnv(env);
@@ -94,6 +101,7 @@ export function nightConfigFromEnv(env: Env, root: string, log: Logger = logLine
     matrixJobs: matrix.jobs,
     matrixPoints: matrix.points,
     log,
+    connectRetry: connectRetryPolicyFromEnv(env, log),
   };
 }
 
@@ -158,7 +166,7 @@ export async function sweepStep(config: NightConfig, night: string): Promise<Ste
   try {
     const manifest = await sweep({
       db,
-      clients: createServiceClients(config.urls),
+      clients: createServiceClients(config.urls, { connectRetry: config.connectRetry }),
       night,
       olderThanMs: config.stuckAfterMs,
       model: config.coronerModel,
@@ -201,7 +209,7 @@ async function resurrectFrom(config: NightConfig, night: string, manifestPath: s
     const queued = queueManifest(queue, manifest);
     const summary = await drain({
       db,
-      clients: createServiceClients(config.urls),
+      clients: createServiceClients(config.urls, { connectRetry: config.connectRetry }),
       dir: config.durableDir,
       queue,
       retryInMs: config.retryInMs,
@@ -471,6 +479,7 @@ export async function reportStep(config: NightConfig, night: string): Promise<St
     env: config.env,
     model: config.clerkModel,
     log: config.log,
+    connectRetry: config.connectRetry,
   });
   const posted = report.discord.status === "posted" ? "; posted the short version to Discord" : "";
   return {

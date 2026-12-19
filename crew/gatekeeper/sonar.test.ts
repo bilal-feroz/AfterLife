@@ -1,7 +1,10 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
+import { listen } from "../../services/kit/http.ts";
+import type { LogEntry } from "../surgeon/support.ts";
 import { reply, sonarError, startFakeSonar, type FakeSonar, type FakeSonarQuery, type FakeSonarRequest } from "./fake-sonar.ts";
 import {
   createSonarClient,
@@ -422,11 +425,53 @@ describe("sonar client errors and token", () => {
     await assert.rejects(client.newIssues({ pullRequest: 1 }), /answered 404: Unknown url : \/api\/issues\/search/);
   });
 
+  it("never tries an HTTP error again, even with connect retries", async () => {
+    const logs: LogEntry[] = [];
+    const client = createSonarClient(sonarConfig({ SONAR_HOST: server.url }), {
+      connectRetry: { retries: 3, backoffMs: 1, log: (entry) => logs.push(entry) },
+    });
+    const before = server.requests.length;
+    await assert.rejects(client.rule("x:y"), /answered 502/);
+    assert.equal(server.requests.length, before + 1);
+    assert.deepEqual(logs, []);
+  });
+
   it("the fake answers only GET", async () => {
     const response = await fetch(`${server.url}/api/project_pull_requests/list`, { method: "POST", body: "x" });
     assert.equal(response.status, 405);
     assert.equal(errorMessage(await response.text()), "The fake SonarQube only answers GET");
     assert.equal(server.requests.at(-1)?.method, "POST");
+  });
+});
+
+describe("a SonarQube connection that drops", () => {
+  it("tries the GET again, logs the retry without the token, and reads the answer", async () => {
+    let requests = 0;
+    const server = createServer((req, res) => {
+      requests += 1;
+      if (requests === 1) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ pullRequests: [] }));
+    });
+    const host = `http://127.0.0.1:${await listen(server, 0)}`;
+    const logs: LogEntry[] = [];
+    try {
+      const client = createSonarClient(sonarConfig({ SONAR_HOST: host, SONAR_TOKEN: TOKEN }), {
+        connectRetry: { retries: 3, backoffMs: 1, log: (entry) => logs.push(entry) },
+      });
+      assert.deepEqual(await client.pullRequests(), []);
+      assert.equal(requests, 2);
+      assert.deepEqual(
+        logs.map((entry) => [entry.event, entry.service, entry.method, entry.path, entry.attempt]),
+        [["connect_retried", "sonarqube", "GET", "/api/project_pull_requests/list", 1]],
+      );
+      assert.doesNotMatch(JSON.stringify(logs), new RegExp(TOKEN), "no header value is logged");
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolveClose) => server.close(resolveClose));
+    }
   });
 });
 

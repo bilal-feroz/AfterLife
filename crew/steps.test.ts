@@ -103,6 +103,9 @@ describe("the night's settings", () => {
       ["legacy", "naive-omega", "afterlife-omega"],
     );
     assert.deepEqual(config.matrixPoints, [...CRASH_POINTS]);
+    assert.equal(config.connectRetry?.retries, 3, "the crew's clients try a dropped connection again 3 times by default");
+    assert.equal(nightConfigFromEnv({ CREW_CONNECT_RETRIES: "0" }, root).connectRetry?.retries, 0);
+    assert.throws(() => nightConfigFromEnv({ CREW_CONNECT_RETRIES: "lots" }, root), /CREW_CONNECT_RETRIES must be a non-negative integer/);
 
     const live = nightConfigFromEnv(
       {

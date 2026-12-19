@@ -4,8 +4,8 @@
 // reply waits for `POST /admin/release` or for the caller to hang up. That is
 // how the chaos harness makes "it happened, but the caller never heard back".
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
+import type { AddressInfo, Server } from "node:net";
 
 /** Services listen on the loopback interface only, so nothing they serve leaves this machine. */
 export const HOST = "127.0.0.1";
@@ -17,6 +17,21 @@ export const HOST = "127.0.0.1";
 const LOOPBACK_ORIGIN = "http://127.0.0.1";
 
 const MAX_BODY_BYTES = 1024 * 1024;
+
+/**
+ * The Fetch standard's bad ports (https://fetch.spec.whatwg.org/#bad-port):
+ * fetch refuses to connect to any of them, with `TypeError: fetch failed`,
+ * cause `bad port`. A service on one of them cannot be reached by the shop.
+ */
+export const FETCH_BAD_PORTS: ReadonlySet<number> = new Set([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111,
+  113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548,
+  554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566,
+  6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+]);
+
+/** How many more times `listen` asks for a free port after the system gave it one fetch refuses. */
+export const BAD_PORT_RETRIES = 5;
 
 export type Clock = () => Date;
 export type LogEntry = Record<string, unknown>;
@@ -61,7 +76,7 @@ export type OutageExtension = {
 export type ServiceDefinition<C> = {
   /** Names the service in `/health` and in log lines. */
   name: string;
-  /** Port 0 picks a free port. */
+  /** Port 0 picks a free port fetch can reach. A port fetch refuses (FETCH_BAD_PORTS) is refused at startup. */
   port: number;
   ctx: C;
   routes: readonly Route<C>[];
@@ -445,7 +460,35 @@ function requestListener<C>(service: Service<C>) {
   };
 }
 
-function listen(server: Server, port: number): Promise<void> {
+/** Whether fetch refuses to connect to `port`: it is one of FETCH_BAD_PORTS. */
+export function isFetchBadPort(port: number): boolean {
+  return FETCH_BAD_PORTS.has(port);
+}
+
+/** The message for a port asked for by number that fetch refuses to connect to. */
+export function badPortMessage(port: number): string {
+  return `port ${port} is one fetch refuses to connect to (a bad port in the Fetch standard), so nothing in the shop could reach a service there; choose another port`;
+}
+
+/** `port`, or a RangeError that says fetch refuses it (badPortMessage). Port 0, a free port, passes. */
+export function requireFetchablePort(port: number): number {
+  if (isFetchBadPort(port)) {
+    throw new RangeError(badPortMessage(port));
+  }
+  return port;
+}
+
+/** What `listen` lets a test swap. */
+export type ListenOptions = {
+  /** The port the server was given, once it listens. Default: the port of its address. */
+  portOf?: (server: Server) => number;
+};
+
+function addressPort(server: Server): number {
+  return (server.address() as AddressInfo).port;
+}
+
+function listenOnce(server: Server, port: number): Promise<void> {
   return new Promise((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
     server.listen(port, HOST, () => {
@@ -455,7 +498,47 @@ function listen(server: Server, port: number): Promise<void> {
   });
 }
 
-async function closeServer(server: Server, onClose: () => void): Promise<void> {
+/** Stop listening. Never rejects: a server that is not listening is already stopped. */
+function stopListening(server: Server): Promise<void> {
+  return new Promise((resolveClose) => {
+    server.close(() => resolveClose());
+  });
+}
+
+/**
+ * Listen on `port` on 127.0.0.1 and resolve with the port the server got.
+ *
+ * - A port asked for by number is used as it is. One that fetch refuses to
+ *   connect to (FETCH_BAD_PORTS) is refused at once with a RangeError, before
+ *   anything listens.
+ * - With 0 the system picks a free port. On a machine whose dynamic port range
+ *   starts low (Windows can start it at 1024), that can be a port fetch
+ *   refuses: the server then stops listening and asks for 0 again, up to
+ *   BAD_PORT_RETRIES more times, and throws when every pick was one.
+ */
+export async function listen(server: Server, port: number, options: ListenOptions = {}): Promise<number> {
+  const portOf = options.portOf ?? addressPort;
+  if (port !== 0) {
+    requireFetchablePort(port);
+    await listenOnce(server, port);
+    return portOf(server);
+  }
+  const refused: number[] = [];
+  for (;;) {
+    await listenOnce(server, 0);
+    const given = portOf(server);
+    if (!isFetchBadPort(given)) {
+      return given;
+    }
+    refused.push(given);
+    await stopListening(server);
+    if (refused.length > BAD_PORT_RETRIES) {
+      throw new Error(`asked ${refused.length} times for a free port and got only ports fetch refuses to connect to: ${refused.join(", ")}`);
+    }
+  }
+}
+
+async function closeServer(server: HttpServer, onClose: () => void): Promise<void> {
   const closed = new Promise<void>((resolveClose, rejectClose) => {
     server.close((error) => (error === undefined ? resolveClose() : rejectClose(error)));
   });
@@ -472,19 +555,21 @@ export function loopbackUrl(port: number): string {
 /**
  * Start a service on 127.0.0.1 with the kit's routes (`GET /health`,
  * `POST /admin/outage`, `POST /admin/release`, `GET /admin/held`) ahead of its
- * own. The returned `url` names the real port.
+ * own. The returned `url` names the real port, which is never one fetch
+ * refuses to connect to (see listen): a free port is picked again, and a port
+ * asked for by number is refused.
  */
 export async function startService<C>(definition: ServiceDefinition<C>): Promise<RunningService> {
   const state: KitState = { down: false, held: new Map() };
   const router = createRouter([...kitRoutes(definition, state), ...definition.routes]);
   const server = createServer(requestListener({ definition, state, router }));
+  let port: number;
   try {
-    await listen(server, definition.port);
+    port = await listen(server, definition.port);
   } catch (error) {
     definition.onClose();
     throw error;
   }
-  const { port } = server.address() as AddressInfo;
   let closing: Promise<void> | undefined;
   return {
     url: loopbackUrl(port),

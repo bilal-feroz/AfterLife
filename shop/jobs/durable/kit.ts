@@ -181,6 +181,8 @@ export async function runOrderFromEnv(
   ensureParentDir(config.dbPath);
   const db = openShopDb(config.dbPath);
   try {
+    // One try per call, as the shop's own jobs have always made: no connect
+    // retry (see workerClients in shop/worker.ts for why).
     const ctx: DurableJobContext = { db, clients: createServiceClients(config.urls), dir: config.dir, log };
     const outcome = await fulfil(ctx, config.orderId);
     log(durableOutcomeLogEntry(actor, outcome));

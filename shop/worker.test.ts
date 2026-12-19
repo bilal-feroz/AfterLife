@@ -2,10 +2,11 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { LogEntry } from "../services/kit/http.ts";
+import { listen, type LogEntry } from "../services/kit/http.ts";
 import { waitFor } from "../services/kit/testing.ts";
 import { resetClock, setClock } from "./clock.ts";
 import { getOrder, insertOrder, listEvents, type NewOrder } from "./db.ts";
@@ -25,8 +26,30 @@ import {
   stopSignalFrom,
   WORKER_NAME,
   WORKER_ORDER_ID_ENV,
+  workerClients,
   workerConfigFromEnv,
 } from "./worker.ts";
+
+describe("the worker's clients", () => {
+  it("make one try per call, and never try a dropped connection again", async () => {
+    let requests = 0;
+    const server = createServer((req) => {
+      requests += 1;
+      req.socket.destroy();
+    });
+    const url = `http://127.0.0.1:${await listen(server, 0)}`;
+    try {
+      const clients = workerClients({ payments: url, inventory: url, shipping: url, mail: url });
+      await assert.rejects(clients.inventory.listReservations("ord_1"), /fetch failed/);
+      await assert.rejects(clients.payments.listCharges({ order_id: "ord_1" }), /fetch failed/);
+      await assert.rejects(clients.inventory.reserve({ order_id: "ord_1", sku: "SKU-LAMP", quantity: 1 }, { idempotencyKey: "k" }), /fetch failed/);
+      assert.equal(requests, 3, "one request per call, a GET and a keyed POST included");
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolveClose) => server.close(resolveClose));
+    }
+  });
+});
 
 const runFile = promisify(execFile);
 const WORKER_SCRIPT = fileURLToPath(new URL("./worker.ts", import.meta.url));

@@ -13,12 +13,15 @@ import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV } from "./crew/night.ts";
 import { DEFAULT_NIGHT_AT_MS } from "./crew/night-window.ts";
 import { appendCycleRecord } from "./crew/resurrector/summary.ts";
 import { fileSchedulerStore, runScheduler, type SchedulerConfig, type SchedulerRunners } from "./crew/scheduler.ts";
-import type { LogEntry } from "./services/kit/http.ts";
+import { listen, type LogEntry } from "./services/kit/http.ts";
 import { waitFor } from "./services/kit/testing.ts";
 import { startShopFixture } from "./shop/testing.ts";
 import {
+  BAD_PORT_CODE,
+  badPortProblem,
   chaosLineHandler,
   chaosRouter,
+  checkServicePorts,
   childLogPath,
   DEFAULT_RESTART_CAP_MS,
   DEFAULT_RESTART_MS,
@@ -79,6 +82,17 @@ function nightRecords(runsDir: string): LogRecord[] {
 
 function readIfThere(path: string): string {
   return existsSync(path) ? readFileSync(path, "utf8") : "";
+}
+
+/**
+ * Whether the child's log at `path` holds every one of `lines`. A test waits
+ * for all the lines it asserts on before it stops the child: its stdout and
+ * stderr are two pipes, read apart, so the second of two lines can still be on
+ * its way when the first is in the log.
+ */
+function logHolds(path: string, lines: readonly string[]): boolean {
+  const log = readIfThere(path);
+  return lines.every((line) => log.includes(line));
 }
 
 /** Our environment, minus the test runner's context, for the stub children. */
@@ -564,7 +578,9 @@ describe("night-shift's children", () => {
       shift,
       log: (entry) => entries.push(entry),
     });
-    await waitFor(async () => readIfThere(childLogPath(runsDir, "flaky")).includes("run 3 on stdout"), 30_000);
+    // Every line the test asserts on below, run 3's stderr included, is in the log before the shift stops the child.
+    const everyLine = [1, 2, 3].flatMap((run) => [`run ${run} on stdout`, `run ${run} on stderr`]);
+    await waitFor(async () => logHolds(childLogPath(runsDir, "flaky"), everyLine), 30_000);
     stop.abort();
     assert.deepEqual(await shifting, { starts: { flaky: 3 } });
 
@@ -591,9 +607,8 @@ describe("night-shift's children", () => {
     assert.match(restarts[1].message, /^restarted the flaky child \(pid \d+\); restart 2$/);
 
     const log = readFileSync(childLogPath(runsDir, "flaky"), "utf8");
-    for (const run of [1, 2, 3]) {
-      assert.ok(log.includes(`run ${run} on stdout`), log);
-      assert.ok(log.includes(`run ${run} on stderr`), log);
+    for (const line of everyLine) {
+      assert.ok(log.includes(line), log);
     }
     assert.equal(entries.filter((entry) => entry.event === "child_started").length, 3);
     assert.ok(entries.some((entry) => entry.event === "night_shift_stopping"));
@@ -800,9 +815,8 @@ describe("the service ports, before anything starts", () => {
 
   beforeEach(async () => {
     held = createServer();
-    await new Promise<void>((resolveListen) => held.listen(0, "127.0.0.1", () => resolveListen()));
-    const address = held.address();
-    port = typeof address === "object" && address !== null ? address.port : 0;
+    // Never a port fetch refuses: that would be named before any port is bound.
+    port = await listen(held, 0);
   });
 
   afterEach(async () => {
@@ -832,6 +846,21 @@ describe("the service ports, before anything starts", () => {
     const taken = portProblemMessage({ port: 4100, code: "EADDRINUSE", message: "listen EADDRINUSE" }, "win32");
     assert.match(taken, /port 4100 .* EADDRINUSE .* SERVICES_BASE_PORT .* Another program, or another night-shift, is listening there\.$/);
     assert.doesNotMatch(taken, /netsh/);
+  });
+
+  it("refuses a port fetch refuses to connect to, before it binds any port", async () => {
+    // The held port would fail to bind, but the bad port is named first: nothing is bound before it is refused.
+    assert.deepEqual(await firstPortProblem([0, port, 6000]), badPortProblem(6000));
+    assert.deepEqual(badPortProblem(10080), {
+      port: 10080,
+      code: BAD_PORT_CODE,
+      message: "fetch refuses to connect to it: it is a bad port in the Fetch standard",
+    });
+    assert.equal(
+      await checkServicePorts(5997, "win32"),
+      "night-shift cannot start: the services need port 6000 on 127.0.0.1, which fetch refuses to connect to (a bad port in the Fetch standard), so nothing in the shop could reach a service there. " +
+        "Set SERVICES_BASE_PORT to a port where it and the three after it are free, for example SERVICES_BASE_PORT=5100.",
+    );
   });
 });
 

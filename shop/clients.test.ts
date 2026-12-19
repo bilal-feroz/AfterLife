@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { listen, type LogEntry } from "../services/kit/http.ts";
 import { httpCaller, waitFor } from "../services/kit/testing.ts";
 import {
   byOrder,
@@ -191,8 +191,7 @@ describe("service clients against a broken upstream", () => {
       }
       res.writeHead(500).end();
     });
-    await new Promise<void>((resolveListen) => upstream.listen(0, "127.0.0.1", resolveListen));
-    baseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    baseUrl = `http://127.0.0.1:${await listen(upstream, 0)}`;
   });
 
   afterEach(async () => {
@@ -214,5 +213,74 @@ describe("service clients against a broken upstream", () => {
       assert.equal((error as ServiceApiError).body, undefined);
       return true;
     });
+  });
+
+  it("never tries an HTTP error again, even with the crew's connect retries", async () => {
+    const logs: LogEntry[] = [];
+    const shipping = createShippingClient(baseUrl, { connectRetry: { retries: 3, backoffMs: 1, log: (entry) => logs.push(entry) } });
+    await assert.rejects(shipping.listShipments(), serviceError("shipping", 502, "http_502"));
+    assert.deepEqual(logs, []);
+  });
+});
+
+describe("a connection the service drops", () => {
+  let server: Server;
+  let requests: string[];
+  let url: string;
+
+  beforeEach(async () => {
+    requests = [];
+    server = createServer((req) => {
+      requests.push(`${req.method} ${req.url}`);
+      req.socket.destroy();
+    });
+    url = `http://127.0.0.1:${await listen(server, 0)}`;
+  });
+
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise((resolveClose) => server.close(resolveClose));
+  });
+
+  function urls() {
+    return { payments: url, inventory: url, shipping: url, mail: url };
+  }
+
+  it("is one try per call by default, for every client", async () => {
+    const clients = createServiceClients(urls());
+    await assert.rejects(clients.payments.listCharges(), /fetch failed/);
+    await assert.rejects(clients.inventory.listReservations(), /fetch failed/);
+    await assert.rejects(clients.shipping.listShipments(), /fetch failed/);
+    await assert.rejects(clients.mail.listMessages(), /fetch failed/);
+    assert.equal(requests.length, 4);
+  });
+
+  it("is tried again with the crew's policy for a GET or a POST with an idempotency key, and never for a POST without one", async () => {
+    const logs: LogEntry[] = [];
+    const clients = createServiceClients(urls(), { connectRetry: { retries: 1, backoffMs: 1, log: (entry) => logs.push(entry) } });
+    await assert.rejects(clients.payments.listCharges({ order_id: "ord_1" }), /fetch failed/);
+    await assert.rejects(clients.inventory.listReservations(), /fetch failed/);
+    const shipment = { order_id: "ord_1", address: "1 Main Street" };
+    await assert.rejects(clients.shipping.createShipment(shipment, { idempotencyKey: "ship:ord_1" }), /fetch failed/);
+    const message = { to: "cus_ada", order_id: "ord_1", subject: "s", body: "b" };
+    await assert.rejects(clients.mail.sendMessage(message), /fetch failed/);
+    assert.deepEqual(requests, [
+      "GET /charges?order_id=ord_1",
+      "GET /charges?order_id=ord_1",
+      "GET /reservations",
+      "GET /reservations",
+      "POST /shipments",
+      "POST /shipments",
+      "POST /messages",
+    ]);
+    assert.deepEqual(
+      logs.map((entry) => [entry.service, entry.method, entry.path, entry.attempt]),
+      [
+        ["payments", "GET", "/charges", 1],
+        ["inventory", "GET", "/reservations", 1],
+        ["shipping", "POST", "/shipments", 1],
+      ],
+    );
+    assert.doesNotMatch(JSON.stringify(logs), /ship:ord_1|1 Main Street/, "no header value or body is logged");
   });
 });

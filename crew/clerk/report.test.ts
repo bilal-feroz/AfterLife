@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIVE_ENV_VARS, functionModel } from "@future-agi/omega-core/testing";
+import { listen } from "../../services/kit/http.ts";
 import type { LogEntry } from "../surgeon/support.ts";
 import { coroner } from "./renderers/coroner.ts";
 import {
@@ -14,6 +15,7 @@ import {
   reportPaths,
   runReportScript,
   voiceModelFor,
+  WEBHOOK_LOG_PATH,
   webhookUrl,
   writeMorningReport,
   type Fetch,
@@ -45,10 +47,7 @@ async function startWebhook(status: number): Promise<Webhook> {
       res.end();
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  assert.ok(address !== null && typeof address === "object");
-  hook.url = `http://127.0.0.1:${address.port}/api/webhooks/1/${SECRET}`;
+  hook.url = `http://127.0.0.1:${await listen(server, 0)}/api/webhooks/1/${SECRET}`;
   hook.close = () =>
     new Promise<void>((resolve) => {
       server.closeAllConnections();
@@ -236,7 +235,49 @@ describe("writeMorningReport", () => {
     assert.doesNotMatch(JSON.stringify(entries), new RegExp(SECRET));
   });
 
+  it("posts again when its connect failed, as Discord never got it, and never after a connection lost after sending", async () => {
+    const connectFailed = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ETIMEDOUT 162.159.135.232:443"), { code: "ETIMEDOUT", syscall: "connect" }),
+    });
+    const urls: string[] = [];
+    const flaky: Fetch = async (input: unknown): Promise<Response> => {
+      urls.push(String(input));
+      if (urls.length === 1) {
+        throw connectFailed;
+      }
+      return new Response(null, { status: 204 });
+    };
+    const retries: LogEntry[] = [];
+    const connectRetry = { retries: 3, backoffMs: 1, log: (entry: LogEntry) => retries.push(entry) };
+    const env = { DISCORD_WEBHOOK_URL: `https://discord.invalid/api/webhooks/1/${SECRET}` };
+    const posted = await writeMorningReport(FIXTURE_NIGHT, facts, { dir, env, model: null, log, fetch: flaky, connectRetry });
+    assert.deepEqual(posted.discord, { status: "posted", httpStatus: 204 });
+    assert.equal(urls.length, 2);
+    assert.deepEqual(
+      retries.map((entry) => [entry.event, entry.service, entry.method, entry.path, entry.code]),
+      [["connect_retried", "discord", "POST", WEBHOOK_LOG_PATH, "ETIMEDOUT"]],
+    );
+    assert.doesNotMatch(JSON.stringify([...retries, ...entries]), new RegExp(SECRET), "the webhook's path is never logged");
+
+    rmSync(join(dir, "2026-12-18.discord.json"));
+    const reset = new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET", syscall: "read" }) });
+    let tries = 0;
+    const lost: Fetch = async () => {
+      tries += 1;
+      throw reset;
+    };
+    const failed = await writeMorningReport(FIXTURE_NIGHT, facts, { dir, env, model: null, log, fetch: lost, connectRetry });
+    assert.deepEqual(failed.discord, { status: "failed", reason: "fetch failed" });
+    assert.equal(tries, 1, "Discord may have posted it, and the post carries no idempotency key");
+    assert.equal(retries.length, 1);
+  });
+
   it("refuses facts of another night and a night that is not a date", async () => {
+    await assert.rejects(
+      writeMorningReport(FIXTURE_NIGHT, facts, { dir, env: { CREW_CONNECT_RETRIES: "lots" }, model: null, log }),
+      /CREW_CONNECT_RETRIES must be a non-negative integer/,
+      "a bad setting stops the report before it writes anything",
+    );
     await assert.rejects(
       writeMorningReport("2026-12-19", facts, { dir, env: {}, model: null, log }),
       /the facts are for the night of 2026-12-18, not 2026-12-19/,

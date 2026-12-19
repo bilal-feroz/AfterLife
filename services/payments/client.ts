@@ -1,7 +1,11 @@
 // A typed fetch client for the payments service. Non-2xx replies throw a
 // PaymentsApiError carrying the status and the service's error code; network
 // failures propagate as fetch raises them. Callers decide what each means.
+// Every call is one try, unless `connectRetry` (ClientOptions) is given: then a
+// call whose connection dropped is tried again where that is safe
+// (services/kit/connect-retry.ts).
 
+import { senderFor, type ClientOptions, type Send } from "../kit/connect-retry.ts";
 import type { Charge } from "./store.ts";
 
 export type { Charge, ChargeStatus } from "./store.ts";
@@ -120,8 +124,8 @@ function errorCode(body: unknown, status: number): string {
   return typeof code === "string" ? code : `http_${status}`;
 }
 
-async function call(root: string, request: ApiRequest): Promise<ApiResponse> {
-  const response = await fetch(`${root}${request.path}`, {
+async function call(root: string, request: ApiRequest, transport: Send): Promise<ApiResponse> {
+  const response = await transport(`${root}${request.path}`, {
     method: request.method,
     headers: requestHeaders(request),
     body: request.body === undefined ? undefined : JSON.stringify(request.body),
@@ -145,10 +149,14 @@ function toCharges(response: ApiResponse): Charge[] {
   return (response.body as { data: Charge[] }).data;
 }
 
-/** A client for the payments service at `baseUrl`, e.g. `http://127.0.0.1:4100`. */
-export function createPaymentsClient(baseUrl: string): PaymentsClient {
+/**
+ * A client for the payments service at `baseUrl`, e.g. `http://127.0.0.1:4100`.
+ * One try per call, unless `options.connectRetry` is given.
+ */
+export function createPaymentsClient(baseUrl: string, options: ClientOptions = {}): PaymentsClient {
   const root = trimTrailingSlashes(baseUrl);
-  const send = (request: ApiRequest): Promise<ApiResponse> => call(root, request);
+  const transport = senderFor("payments", options.connectRetry);
+  const send = (request: ApiRequest): Promise<ApiResponse> => call(root, request, transport);
   return {
     url: root,
     createCharge: async (input, options) =>
