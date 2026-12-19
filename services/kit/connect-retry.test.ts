@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer, type AddressInfo } from "node:net";
+import { createServer as createNetServer } from "node:net";
 import {
   CONNECT_RETRIES_ENV,
   CONNECT_RETRY_EVENT,
@@ -18,7 +18,7 @@ import {
   type ConnectRetryCall,
   type Fetch,
 } from "./connect-retry.ts";
-import type { LogEntry } from "./http.ts";
+import { listen, type LogEntry } from "./http.ts";
 
 const TARGET = "http://127.0.0.1:4100/charges?order_id=ord_secret_query";
 
@@ -208,6 +208,16 @@ describe("fetchRetryingConnect: what it tries again", () => {
     assert.equal(stream.calls.length, 1, "a stream is used up by the first try");
   });
 
+  it("never tries again a port fetch refuses outright, as a real fetch to port 6000 does", async () => {
+    const logs: LogEntry[] = [];
+    const call: ConnectRetryCall = { retries: 3, backoffMs: 1, log: (entry) => logs.push(entry), service: "payments" };
+    await assert.rejects(fetchRetryingConnect("http://127.0.0.1:6000/health", {}, call), (error: unknown) => {
+      assert.equal(fetchFailureKind(error), "other", String((error as Error).cause));
+      return true;
+    });
+    assert.deepEqual(logs, [], "no retry: it never left the machine, and never will");
+  });
+
   it("logs the path it is given instead of a secret one", async () => {
     const { fetch } = scriptedFetch([connectFailed("ECONNREFUSED")]);
     const { call, logs } = harness(fetch, { service: "discord", logPath: "(the webhook)" });
@@ -229,6 +239,7 @@ describe("the rules, piece by piece", () => {
     assert.equal(fetchFailureKind(new Error("boom")), "other");
     assert.equal(fetchFailureKind(new DOMException("timed out", "TimeoutError")), "other");
     assert.equal(fetchFailureKind("ECONNREFUSED"), "other");
+    assert.equal(fetchFailureKind(new TypeError("fetch failed", { cause: new Error("bad port") })), "other", "a port fetch refuses outright");
     const loop = new TypeError("fetch failed") as TypeError & { cause?: unknown };
     loop.cause = loop;
     assert.equal(fetchFailureKind(loop), "lost", "a cause that loops ends the search");
@@ -272,17 +283,12 @@ describe("the rules, piece by piece", () => {
   });
 });
 
-/** A port nothing listens on, a moment ago. */
+/** A port nothing listens on, a moment ago, and never one fetch refuses to connect to. */
 async function freePort(): Promise<number> {
   const probe = createNetServer();
-  await new Promise<void>((resolveListen) => probe.listen(0, "127.0.0.1", () => resolveListen()));
-  const { port } = probe.address() as AddressInfo;
+  const port = await listen(probe, 0);
   await new Promise<void>((resolveClose) => probe.close(() => resolveClose()));
   return port;
-}
-
-function listenOn(server: Server, port: number): Promise<void> {
-  return new Promise((resolveListen) => server.listen(port, "127.0.0.1", () => resolveListen()));
 }
 
 async function stop(server: Server): Promise<void> {
@@ -308,7 +314,7 @@ describe("against a real server", () => {
         // The service starts listening while the crew waits to try again.
         sleep: async () => {
           if (!server.listening) {
-            await listenOn(server, port);
+            await listen(server, port);
           }
         },
       });
@@ -332,8 +338,7 @@ describe("against a real server", () => {
       requests += 1;
       request.socket.destroy();
     });
-    await listenOn(server, 0);
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/reservations`;
+    const url = `http://127.0.0.1:${await listen(server, 0)}/reservations`;
     try {
       await assert.rejects(senderFor("inventory", undefined)(url, {}), /fetch failed/);
       assert.equal(requests, 1, "one try without a policy");

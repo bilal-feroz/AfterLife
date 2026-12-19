@@ -17,7 +17,8 @@
 //
 // It never tries again after an HTTP answer of any status (that is the
 // service speaking, and the answer is returned as it is), after the call's own
-// signal aborted, or for a body that is a stream and cannot be sent twice. At
+// signal aborted, for a body that is a stream and cannot be sent twice, or for
+// a port fetch refuses outright (`bad port`), which no retry can change. At
 // most `retries` more tries (CREW_CONNECT_RETRIES, default 3; 0 turns retries
 // off), after about 250, 500 and 1000 ms, each moved by up to a fifth either
 // way. When they run out, the last error is thrown unchanged.
@@ -79,6 +80,8 @@ export type Send = (url: string, init: RequestInit) => Promise<Response>;
 export type FetchFailure = "connect" | "lost" | "other";
 
 const CONNECT_TIMEOUT_CODE = "UND_ERR_CONNECT_TIMEOUT";
+/** The message of undici's cause when fetch refuses the URL's port (a bad port in the Fetch standard). */
+const BAD_PORT_MESSAGE = "bad port";
 /** Codes of a connection lost after the request went out. */
 const LOST_CODES: ReadonlySet<string> = new Set(["ECONNRESET", "UND_ERR_SOCKET", "EPIPE"]);
 /** Methods that ask the service to change nothing, so sending one twice is safe. */
@@ -119,10 +122,14 @@ export function failureCode(error: unknown): string | undefined {
  * What a rejected fetch ran into: `connect` when any error in its chain is a
  * failed connect, so the request never left the machine; `lost` for any other
  * `fetch failed`, or a connection reset or closed after the request went out;
- * `other` for anything else, such as an abort or a URL fetch cannot parse.
+ * `other` for anything else, such as an abort, a URL fetch cannot parse, or a
+ * port fetch refuses outright (`bad port`).
  */
 export function fetchFailureKind(error: unknown): FetchFailure {
   const chain = errorChain(error);
+  if (chain.some((link) => link.message === BAD_PORT_MESSAGE)) {
+    return "other";
+  }
   if (chain.some(isConnectFailure)) {
     return "connect";
   }
