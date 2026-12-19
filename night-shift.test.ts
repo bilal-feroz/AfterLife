@@ -10,9 +10,15 @@ import { factDirs, gatherFacts, type NightFacts } from "./crew/clerk/facts.ts";
 import { coroner } from "./crew/clerk/renderers/coroner.ts";
 import { nightLogPaths } from "./crew/log.ts";
 import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV } from "./crew/night.ts";
-import { DEFAULT_NIGHT_AT_MS } from "./crew/night-window.ts";
+import { DEFAULT_NIGHT_AT_MS, parseNightAt } from "./crew/night-window.ts";
 import { appendCycleRecord } from "./crew/resurrector/summary.ts";
-import { fileSchedulerStore, runScheduler, type SchedulerConfig, type SchedulerRunners } from "./crew/scheduler.ts";
+import {
+  fileSchedulerStore,
+  nightSkippedEntry,
+  runScheduler,
+  type SchedulerConfig,
+  type SchedulerRunners,
+} from "./crew/scheduler.ts";
 import { listen, type LogEntry } from "./services/kit/http.ts";
 import { waitFor } from "./services/kit/testing.ts";
 import { startShopFixture } from "./shop/testing.ts";
@@ -24,6 +30,8 @@ import {
   checkServicePorts,
   childEnv,
   childLogPath,
+  crewLineHandler,
+  crewRouter,
   DEFAULT_RESTART_CAP_MS,
   DEFAULT_RESTART_MS,
   DEFAULT_STOP_GRACE_MS,
@@ -52,6 +60,7 @@ import {
   servicesAnswer,
   serviceUrlsAt,
   signedExitCode,
+  skippedNightLine,
   startChild,
   startedLine,
   startMessage,
@@ -239,6 +248,8 @@ describe("night-shift's settings", () => {
     assert.equal(typeof children[0].ready, "function", "the others wait for the services");
     assert.equal(children[2].onLine, onChaosLine, "the outage generator's lines are routed");
     assert.equal(children[3].onLine, undefined);
+    const onCrewLine = (): void => undefined;
+    assert.equal(nightShiftChildren(config, env, onChaosLine, onCrewLine)[3]?.onLine, onCrewLine, "the crew's lines are routed when asked");
     assert.equal(
       startMessage("keyless", children),
       "the night shift starts, keyless: the services, the traffic, the outage generator and the crew; each one's output goes to runs/<name>.log",
@@ -282,6 +293,21 @@ describe("night-shift's settings", () => {
     assert.throws(() => nightShiftConfigFromEnv({ INVENTORY_DELIVERY_UNITS: "-3" }, ROOT), /INVENTORY_DELIVERY_UNITS must be a positive integer, got -3/);
     const off = nightShiftConfigFromEnv({ INVENTORY_RESTOCK_BELOW: " " }, ROOT);
     assert.equal(startedLine(off, []).restock, null);
+  });
+
+  it("checks NIGHT_CATCH_UP before it starts anything, and passes it to the crew as it is, with no default of its own", () => {
+    const config = nightShiftConfigFromEnv({}, ROOT);
+    assert.equal(config.catchUp, true);
+    assert.equal(nightShiftConfigFromEnv({ NIGHT_CATCH_UP: "off" }, ROOT).catchUp, false);
+    assert.throws(() => nightShiftConfigFromEnv({ NIGHT_CATCH_UP: "later" }, ROOT), /NIGHT_CATCH_UP must be on or off, got later/);
+    assert.equal(Object.hasOwn(childEnv({}, config), "NIGHT_CATCH_UP"), false, "no default of its own");
+    assert.equal(childEnv({ NIGHT_CATCH_UP: " Off " }, config).NIGHT_CATCH_UP, " Off ", "passed on as it is");
+    const off = nightShiftConfigFromEnv({ NIGHT_CATCH_UP: "off" }, ROOT);
+    for (const child of nightShiftChildren(off, { NIGHT_CATCH_UP: "off" }, () => undefined)) {
+      assert.equal(child.env.NIGHT_CATCH_UP, "off", child.name);
+    }
+    assert.equal(startedLine(off, []).night_catch_up, "off");
+    assert.equal(startedLine(config, []).night_catch_up, "on");
   });
 });
 
@@ -719,6 +745,48 @@ describe("night-shift's children", () => {
     );
   });
 
+  it("carries the crew's night_skipped line from its stdout into the night's log, and every line into the crew's own log", async () => {
+    const lines = join(dir, "crew-lines.txt");
+    const off: SchedulerConfig = { sweepEveryMs: 30 * 60_000, tickMs: 60_000, nightAtMs: DEFAULT_NIGHT_AT_MS, catchUp: false };
+    writeFileSync(
+      lines,
+      [
+        JSON.stringify({ service: "scheduler", event: "scheduler_started", sweepEveryMs: off.sweepEveryMs, catchUp: false }),
+        JSON.stringify(nightSkippedEntry(Date.UTC(2026, 11, 19, 17, 42), off)),
+        JSON.stringify({ service: "scheduler", event: "tick", queued: 1, ran: 1 }),
+        "",
+      ].join("\n"),
+    );
+    const stop = new AbortController();
+    const shift = nightShiftLog(runsDir, "UTC", DEFAULT_NIGHT_AT_MS);
+    const shifting = runNightShift({
+      children: [spec("crew", "printer", [lines], { onLine: crewLineHandler(shift, "UTC") })],
+      runsDir,
+      policy: { baseMs: 10, capMs: 10, healthyAfterMs: 60_000 },
+      graceMs: 300,
+      signal: stop.signal,
+      shift,
+      log: () => undefined,
+    });
+    const fromScheduler = (): LogRecord[] => nightRecords(runsDir).filter((record) => record.role === "scheduler");
+    await waitFor(async () => fromScheduler().length >= 1, 30_000);
+    await waitFor(async () => readIfThere(childLogPath(runsDir, "crew")).includes('"event":"tick"'), 30_000);
+    stop.abort();
+    await shifting;
+
+    const [skipped, ...others] = fromScheduler();
+    assert.deepEqual(others, [], "only night_skipped is carried");
+    assert.equal(skipped?.event, "night_skipped");
+    assert.equal(
+      skipped?.message,
+      "the night of 2026-12-19 is skipped: its window had begun before the shift started (NIGHT_CATCH_UP=off); the next night runs at 02:00 UTC",
+    );
+    assert.equal(skipped?.skipped_night, "2026-12-19");
+    assert.equal(skipped?.next_night_at, "2026-12-20T02:00:00.000Z");
+    const log = readFileSync(childLogPath(runsDir, "crew"), "utf8");
+    assert.ok(log.includes("scheduler_started") && log.includes("night_skipped"), "every line is in the crew's own log");
+  });
+
   it("kills at once a child that will not stop when the stop is forced", async () => {
     const stop = new AbortController();
     const force = new AbortController();
@@ -954,6 +1022,62 @@ describe("why a child died", () => {
   });
 });
 
+describe("the crew's scheduler's lines in the night's log", () => {
+  /** NIGHT_AT 00:45 UTC is 06:15 IST. */
+  const off: SchedulerConfig = { sweepEveryMs: 30 * 60_000, tickMs: 60_000, nightAtMs: parseNightAt("00:45"), catchUp: false };
+  /** 23:12:10 IST on Dec 19: inside the window of the night of Dec 19, which opened at 06:15 IST that morning. */
+  const shiftStart = Date.UTC(2026, 11, 19, 17, 42, 10);
+
+  it("writes the scheduler's night_skipped line readably, to the night that will cover the shift, and nothing else of the crew's", () => {
+    const dir = mkdtempSync(join(tmpdir(), "afterlife-night-shift-skipped-"));
+    try {
+      const at = new Date(shiftStart).toISOString();
+      const handle = crewLineHandler(nightShiftLog(dir, "Asia/Kolkata", off.nightAtMs, () => at), "Asia/Kolkata");
+      handle(JSON.stringify({ service: "scheduler", event: "scheduler_started", catchUp: false }));
+      handle(JSON.stringify({ service: "scheduler", event: "tick", queued: 1 }));
+      handle("not JSON at all");
+      handle(JSON.stringify({ service: "resurrector", event: "night_skipped", night: "2026-12-19" }));
+      handle(JSON.stringify(nightSkippedEntry(shiftStart, off)));
+      const message =
+        "the night of 2026-12-19 is skipped: its window had begun before the shift started (NIGHT_CATCH_UP=off); the next night runs at 06:15 IST";
+      assert.equal(readFileSync(nightLogPaths(dir).text, "utf8"), `23:12:10  scheduler  ${message}\n`);
+      assert.deepEqual(nightRecords(dir), [
+        {
+          at,
+          night: "2026-12-20",
+          role: "scheduler",
+          event: "night_skipped",
+          message,
+          source: "scheduler",
+          skipped_night: "2026-12-19",
+          night_catch_up: "off",
+          next_night: "2026-12-20",
+          next_night_at: "2026-12-20T00:45:00.000Z",
+          first_run_at: at,
+        },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reads the next night's time in the zone it is given, and makes up nothing a line leaves out", () => {
+    const route = crewRouter("UTC");
+    assert.equal(
+      route(nightSkippedEntry(shiftStart, off))?.message,
+      "the night of 2026-12-19 is skipped: its window had begun before the shift started (NIGHT_CATCH_UP=off); the next night runs at 00:45 UTC",
+    );
+    assert.equal(route({ service: "scheduler", event: "tick" }), undefined);
+    assert.equal(route({ event: "night_skipped", night: "2026-12-19" }), undefined, "only the scheduler's line");
+    assert.deepEqual(skippedNightLine({ service: "scheduler", event: "night_skipped" }, "UTC"), {
+      event: "night_skipped",
+      message:
+        "the night of (night unknown) is skipped: its window had begun before the shift started (NIGHT_CATCH_UP=off); the next night runs at the next NIGHT_AT",
+      details: { source: "scheduler", night_catch_up: "off" },
+    });
+  });
+});
+
 describe("every outcome of an outage in the night's log", () => {
   it("says when an outage missed, failed, or could not disrupt or restore the payment service", () => {
     const route = chaosRouter();
@@ -1034,7 +1158,7 @@ describe("a shift that crosses midnight UTC", () => {
 
   it("reports every outage and resurrection of its shift at NIGHT_AT, and none of the shift before", async () => {
     const dirs = factDirs(root);
-    const config: SchedulerConfig = { sweepEveryMs: 2 * HOUR, tickMs: HOUR, nightAtMs: DEFAULT_NIGHT_AT_MS };
+    const config: SchedulerConfig = { sweepEveryMs: 2 * HOUR, tickMs: HOUR, nightAtMs: DEFAULT_NIGHT_AT_MS, catchUp: true };
     const stop = new AbortController();
     const virtual = virtualClock(Date.UTC(2026, 11, 18, 1, 0));
     const giveUpAt = Date.UTC(2026, 11, 19, 6, 0);
