@@ -199,6 +199,7 @@ describe("checking the files", () => {
     const broken: unknown[] = [
       { ...record, rounds: [{ round: 1, findings: { qualityGate: {}, issues: [], redCells: [] } }] },
       { ...record, rounds: [{ round: 1, findings: { qualityGate: { status: "OK" }, issues: [{}], redCells: [] } }] },
+      { ...record, rounds: [{ round: 1, findings: { qualityGate: { status: "OK" }, issues: [], redCells: [], ci: { status: "failed" } } }] },
       { ...record, rounds: [{ round: 1, fix: { tirion: { costUsd: "free" } } }] },
       { ...record, rounds: [{ round: 1, fix: { attempts: "two" } }] },
       { ...record, rounds: [{ round: "one" }] },
@@ -368,10 +369,38 @@ describe("from the files to the facts", () => {
       status: "in-progress",
       reason: null,
       qualityGate: "ERROR",
+      ci: null,
       rulesFixed: [],
     });
     assert.deepEqual(surgeryOf({ ...record, rounds: [] }).qualityGate, null);
     assert.deepEqual(rulesFixed([]), []);
+  });
+
+  it("says what CI found on the last round SonarQube judged", () => {
+    const record = fixtureGateRecord();
+    const [first, second] = record.rounds;
+    const firstFindings = first?.findings;
+    const secondFindings = second?.findings;
+    assert.ok(first !== undefined && second !== undefined && firstFindings !== undefined && secondFindings !== undefined);
+    const failed = {
+      status: "failed" as const,
+      headSha: "a1",
+      checks: [{ name: "test", state: "FAILURE", bucket: "fail", link: "" }],
+      blocking: [],
+      summary: "CI failed (test: 1 failing test)",
+    };
+    const passed = { ...failed, status: "passed" as const, summary: "CI passed (test)" };
+    const withCi: GateRecord = {
+      ...record,
+      rounds: [
+        { ...first, findings: { ...firstFindings, ci: failed } },
+        { ...second, findings: { ...secondFindings, ci: passed } },
+      ],
+    };
+    assert.equal(checkGateRecord(withCi, FIXTURE_NIGHT).ok, true);
+    assert.equal(surgeryOf(withCi).ci, "CI passed (test)");
+    assert.equal(surgeryOf({ ...withCi, rounds: [withCi.rounds[0]] }).ci, "CI failed (test: 1 failing test)");
+    assert.equal(surgeryOf(record).ci, null);
   });
 
   it("takes the red cells after from each pull request's last judged round, or none without one", () => {

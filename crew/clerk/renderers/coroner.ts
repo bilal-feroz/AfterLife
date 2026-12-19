@@ -179,11 +179,19 @@ function pullRequestName(pr: number, mode: NightMode | null): string {
   return mode === "keyless" ? `Stand-in pull request #${pr}` : `Pull request #${pr}`;
 }
 
+/** What the last judged round found: ` (last round: CI failed (test: 1 failing test), quality gate OK)`, or ` (last gate OK)` without CI. */
+function lastRoundText(operation: SurgeryFacts): string {
+  const gate = operation.qualityGate === null ? "" : `quality gate ${operation.qualityGate}`;
+  if (operation.ci === null) {
+    return operation.qualityGate === null ? "" : ` (last gate ${operation.qualityGate})`;
+  }
+  return ` (last round: ${[operation.ci, gate].filter((part) => part !== "").join(", ")})`;
+}
+
 function surgeryLine(operation: SurgeryFacts, mode: NightMode | null): Line {
   const rounds = plural(operation.rounds, "quality gate round", "quality gate rounds");
-  const gate = operation.qualityGate === null ? "" : ` (last gate ${operation.qualityGate})`;
   const status = statusText(operation);
-  const text = `: ${operation.job} on ${operation.branch}, ${rounds}${gate}, ${status}. ${rulesText(operation.rulesFixed)}`;
+  const text = `: ${operation.job} on ${operation.branch}, ${rounds}${lastRoundText(operation)}, ${status}. ${rulesText(operation.rulesFixed)}`;
   return li(text, pullRequestName(operation.pr, mode));
 }
 
