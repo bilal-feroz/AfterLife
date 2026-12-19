@@ -1,4 +1,4 @@
-// `node pull-the-plug.ts [--step <name>] [--night YYYY-MM-DD] [--stuck <n>] [--clean]`:
+// `node pull-the-plug.ts [--step <name>] [--hold | --no-hold] [--night YYYY-MM-DD] [--stuck <n>] [--clean]`:
 // the pull-the-plug drill, one command for a judge.
 //
 // It never touches this checkout or tonight's state. It makes a throwaway
@@ -11,29 +11,37 @@
 //   2. leaves a few stuck orders (--stuck, default 3) the honest way: for each,
 //      it places one order and causes an outage with chaos/outage.ts, which
 //      starts a real legacy worker (the clone's shop/worker.ts) on it and
-//      SIGKILLs it mid-job at a crash point. No row is ever written by hand;
+//      SIGKILLs it mid-job at a crash point. No row is ever written by hand.
+//      An outage whose worker ended before its crash point (the order escaped)
+//      is followed by another at the same crash point, up to OUTAGE_RETRIES
+//      more times; the report lists every escape and the worker's reason;
 //   3. starts a keyless night with crew/run-night.ts as a child process;
-//   4. watches runs/night-shift.jsonl until the crew is inside the step
-//      (`probe` unless --step names another) and kills the crew's process tree
-//      with SIGKILL (on Windows `taskkill /T /F`, which is what Node's SIGKILL
-//      is there), as a pulled plug would;
+//   4. kills the crew's process tree inside the step (`probe` unless --step
+//      names another) with SIGKILL (on Windows `taskkill /T /F`, which is
+//      what Node's SIGKILL is there), as a pulled plug would. For sweep,
+//      resurrect and report, which can be over in milliseconds, the crew is
+//      held at the start of the step (AFTERLIFE_NIGHT_HOLD_IN, crew/night.ts):
+//      it writes the step's started line, prints a marker and waits, and the
+//      kill lands there, before any of the step's work. For probe, operate and
+//      gate the drill watches runs/night-shift.jsonl and kills mid-work, which
+//      tests more. --hold and --no-hold choose either way for any step. The
+//      hold is set on the crew's first run only, never on the restart;
 //   5. starts the crew again, which resumes from its last checkpoint, and
 //      waits for the night to finish;
 //   6. prints the log lines just before and after the kill, the resume line,
 //      and the proof: every step's started and finished lines in the log, the
 //      checkpoints in checkpoints.jsonl, and the seven invariants on every
-//      order it left stuck.
+//      order it left stuck. Those checks are reads, so each is tried again on
+//      a connection error (retryRead); nothing that writes is ever repeated.
 //
 // The exit code is 0 only when the night finished, the killed step ran again,
 // every step before it ran once, no finished step ran twice, and every
 // invariant holds on the resurrected orders. The clone is kept for inspection
 // and its path printed; --clean deletes it at the end.
 //
-// The kill lands as soon as the step's `started` line is in the log. A step
-// that is over in milliseconds (sweep, resurrect or report on a small shop)
-// can finish before the kill lands; the drill then says where the kill landed
-// and exits 1. More stuck orders (--stuck) give the sweep and the resurrection
-// more to do.
+// Without the hold, the kill lands as soon as the step's `started` line is in
+// the log. A step that is over in milliseconds can finish before that; the
+// drill then says where the kill landed, suggests --hold, and exits 1.
 //
 // The report goes to stdout; the modules' JSON log lines go to stderr.
 
@@ -50,7 +58,14 @@ import { checkInvariants, type InvariantResult } from "./chaos/invariants.ts";
 import { shopEnv } from "./chaos/jobs.ts";
 import { requirePositiveInteger, systemLoopClock } from "./chaos/loop.ts";
 import { stderrLog } from "./chaos/matrix-cli.ts";
-import { causeOutage, OUTAGE_JOB_ID, outageSeed, type OutagePlan } from "./chaos/outage.ts";
+import {
+  causeOutage,
+  OUTAGE_JOB_ID,
+  outageSeed,
+  type OrderOutcome,
+  type OutagePlan,
+  type OutageResult,
+} from "./chaos/outage.ts";
 import { takeSnapshot } from "./chaos/snapshot.ts";
 import { placeNextOrder } from "./chaos/traffic.ts";
 import { NIGHT_STEPS, type NightStepId } from "./crew/agents.ts";
@@ -60,7 +75,7 @@ import { requireNight } from "./crew/coroner/manifest.ts";
 import { STUCK_AFTER_ENV } from "./crew/coroner/sweep.ts";
 import { LIVE_ENV } from "./crew/keyless.ts";
 import { clockTime, nightLog, nightLogPaths, RUNS_DIR, textLine, type NightLogRecord } from "./crew/log.ts";
-import { NIGHT_CRASH_ENV, nightPaths, STEP_COUNT, stepBefore } from "./crew/night.ts";
+import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV, nightPaths, parseNightHold, STEP_COUNT, stepBefore } from "./crew/night.ts";
 import { RESURRECTOR_QUEUE_ENV } from "./crew/resurrector/drain.ts";
 import { execCommand, mustSucceed, type Exec } from "./crew/surgeon/exec.ts";
 import { CREW_STATE_DIR } from "./crew/surgeon/git.ts";
@@ -83,7 +98,7 @@ import { DEFAULT_SEARCH_LAG_MS } from "./services/payments/server.ts";
 import { SERVICE_NAMES, type ServiceName, type ServiceUrls } from "./services/start-all.ts";
 import { createServiceClients } from "./shop/clients.ts";
 import { now as shopNow } from "./shop/clock.ts";
-import { openShopDb, type OrderStatus } from "./shop/db.ts";
+import { listOrdersByStatus, openShopDb, type OrderStatus } from "./shop/db.ts";
 import { DURABLE_DIR_ENV } from "./shop/jobs/durable/kit.ts";
 import { orderStream } from "./shop/orders.ts";
 import { DEFAULT_SHOP_DB } from "./shop/worker.ts";
@@ -102,6 +117,16 @@ export const CLONE_PREFIX = "afterlife-pull-the-plug-";
 export const CONTEXT_LINES = 4;
 /** How often the drill reads the night's log while it waits for the step. */
 const POLL_MS = 5;
+/** The steps the crew is held in by default: they can be over before a kill mid-work lands. */
+export const HELD_BY_DEFAULT: ReadonlySet<NightStepId> = new Set<NightStepId>(["sweep", "resurrect", "report"]);
+/** How many more outages the drill causes at a crash point after one leaves no stuck order. */
+export const OUTAGE_RETRIES = 3;
+/** How many more times the drill's reads are tried after a connection error. */
+export const READ_RETRIES = 3;
+/** The wait before the first read is tried again; it doubles for each try after that. */
+export const READ_BACKOFF_MS = 250;
+/** The errors a read is tried again after: the connection timed out, was refused, or was reset. */
+export const RETRIED_CONNECTION_CODES: ReadonlySet<string> = new Set(["ETIMEDOUT", "ECONNREFUSED", "ECONNRESET"]);
 
 /** Where V8 writes coverage. The clone's processes write none: their files are not this checkout's, and go with the clone. */
 export const COVERAGE_ENV = "NODE_V8_COVERAGE";
@@ -115,6 +140,7 @@ export const DRILL_DROPPED_ENV: readonly string[] = [
   ...LIVE_ENV_VARS,
   WEBHOOK_ENV,
   NIGHT_CRASH_ENV,
+  NIGHT_HOLD_ENV,
   CRASH_POINT_ENV,
   "NODE_TEST_CONTEXT",
   COVERAGE_ENV,
@@ -146,7 +172,8 @@ export const DEFAULT_DRILL_TIMEOUTS: DrillTimeouts = {
 // ---------------------------------------------------------------------------
 // Arguments
 
-export type DrillArgs = { step: NightStepId; night: string; stuckOrders: number; clean: boolean };
+/** What the judge asked for. `hold`: whether the crew is held at the start of the step and killed there. */
+export type DrillArgs = { step: NightStepId; night: string; stuckOrders: number; clean: boolean; hold: boolean };
 
 export function isNightStep(value: string): value is NightStepId {
   return (NIGHT_STEPS as readonly string[]).includes(value);
@@ -160,15 +187,34 @@ export function requireStep(name: string): NightStepId {
   return name;
 }
 
+/** Whether the crew is held at the start of `step` unless --hold or --no-hold says otherwise: for sweep, resurrect and report. */
+export function holdByDefault(step: NightStepId): boolean {
+  return HELD_BY_DEFAULT.has(step);
+}
+
+/** --hold, else --no-hold, else the step's default (holdByDefault). Both at once are refused. */
+export function chooseHold(step: NightStepId, hold = false, noHold = false): boolean {
+  if (hold && noHold) {
+    throw new RangeError("--hold and --no-hold cannot both be given");
+  }
+  if (hold || noHold) {
+    return hold;
+  }
+  return holdByDefault(step);
+}
+
 /**
- * `--step` (default probe), `--night` (default: the UTC date of `at`, the
- * shop's clock), `--stuck` (default 3) and `--clean`. Anything else throws.
+ * `--step` (default probe), `--hold` or `--no-hold` (default: held for sweep,
+ * resurrect and report), `--night` (default: the UTC date of `at`, the shop's
+ * clock), `--stuck` (default 3) and `--clean`. Anything else throws.
  */
 export function parseDrillArgs(args: readonly string[], at: string = shopNow()): DrillArgs {
   const { values } = parseArgs({
     args: [...args],
     options: {
       step: { type: "string" },
+      hold: { type: "boolean" },
+      "no-hold": { type: "boolean" },
       night: { type: "string" },
       stuck: { type: "string" },
       clean: { type: "boolean" },
@@ -176,11 +222,13 @@ export function parseDrillArgs(args: readonly string[], at: string = shopNow()):
     strict: true,
     allowPositionals: false,
   });
+  const step = requireStep(values.step ?? DEFAULT_DRILL_STEP);
   return {
-    step: requireStep(values.step ?? DEFAULT_DRILL_STEP),
+    step,
     night: requireNight(values.night ?? at.slice(0, 10)),
     stuckOrders: values.stuck === undefined ? DEFAULT_STUCK_ORDERS : requirePositiveInteger("--stuck", Number(values.stuck)),
     clean: values.clean ?? false,
+    hold: chooseHold(step, values.hold, values["no-hold"]),
   };
 }
 
@@ -338,6 +386,199 @@ export function classifyWait(records: readonly Pick<NightLogRecord, "event">[], 
     return "ended";
   }
   return records.some((record) => NIGHT_END_EVENTS.has(record.event)) ? "night-ended" : undefined;
+}
+
+/**
+ * classifyWait for a crew held at the start of the step: it is inside only once
+ * it printed the hold's marker, so the kill is sure to land before any of the
+ * step's work. Until then the wait goes on.
+ */
+export function classifyHeldWait(
+  records: readonly Pick<NightLogRecord, "event">[],
+  step: NightStepId,
+  crewExited: boolean,
+  markerSeen: boolean,
+): WaitStatus | undefined {
+  const status = classifyWait(records, step, crewExited);
+  return status === "inside" && !markerSeen ? undefined : status;
+}
+
+// ---------------------------------------------------------------------------
+// Setup: outages until enough orders are stuck
+
+/** An outage of the drill's setup that left no stuck order, so another one followed it. */
+export type EscapedOutage = {
+  outage: number;
+  point: CrashPointName;
+  planHash: string;
+  /** Null when the outage found no order. */
+  orderId: string | null;
+  status: OrderStatus | null;
+  outcome: OrderOutcome | null;
+  /** The worker's own reason for ending before the kill, else why the outage failed. */
+  reason: string | null;
+};
+
+/** One try at a stuck order: cause outage `plan` on the oldest PENDING order. */
+export type OutageTry = (plan: OutagePlan) => Promise<OutageResult>;
+
+/** The orders the outages left stuck, and every outage that escaped on the way. */
+export type StuckSetup = { stuck: StuckOrder[]; escaped: EscapedOutage[] };
+
+/** The outage's stuck order, or undefined when it left none. */
+export function stuckOrderOf(result: OutageResult): StuckOrder | undefined {
+  const order = result.order;
+  return order?.outcome === "order_stuck"
+    ? { orderId: order.id, point: result.outage.crash.point, planHash: result.planHash }
+    : undefined;
+}
+
+/** What an outage that left no stuck order did instead. */
+export function escapedOutageOf(result: OutageResult): EscapedOutage {
+  const order = result.order;
+  return {
+    outage: result.outage.index,
+    point: result.outage.crash.point,
+    planHash: result.planHash,
+    orderId: order?.id ?? null,
+    status: order?.status ?? null,
+    outcome: order?.outcome ?? null,
+    reason: order?.reason ?? result.error ?? null,
+  };
+}
+
+/** `outage 2 escaped: order ord_13_000003 ended FAILED before after-shipment: fetch failed`. */
+export function escapeText(escaped: EscapedOutage): string {
+  const head = `outage ${escaped.outage} escaped`;
+  const why = escaped.reason === null ? "" : `: ${escaped.reason}`;
+  const { orderId, status, point } = escaped;
+  if (orderId === null) {
+    return `${head}: it found no order to kill a worker on${why}`;
+  }
+  if (escaped.outcome === "double_picked") {
+    return `${head}: two legacy workers ran order ${orderId}, which ended ${status ?? "gone"}${why}`;
+  }
+  if (status === "DONE" || status === "FAILED") {
+    return `${head}: order ${orderId} ended ${status} before ${point}${why}`;
+  }
+  return `${head}: order ${orderId} is ${status ?? "gone"}, not stuck, after ${point}${why}`;
+}
+
+/**
+ * The outages for stuck order number `slot`, from outage number `first` on:
+ * one at the slot's crash point, and up to `retries` more at the same point
+ * while each leaves no stuck order.
+ */
+async function outagesForSlot(
+  slot: number,
+  first: number,
+  tryOutage: OutageTry,
+  retries: number,
+): Promise<{ stuck?: StuckOrder; escaped: EscapedOutage[] }> {
+  const escaped: EscapedOutage[] = [];
+  while (escaped.length <= retries) {
+    const result = await tryOutage(drillOutage(first + escaped.length, slot));
+    const stuck = stuckOrderOf(result);
+    if (stuck !== undefined) {
+      return { stuck, escaped };
+    }
+    escaped.push(escapedOutageOf(result));
+  }
+  return { escaped };
+}
+
+/**
+ * Cause outages until `count` orders are stuck. Each stuck order gets an
+ * outage at its crash point (DRILL_POINTS in turn), and up to `retries` more at
+ * the same point while one leaves no stuck order, its worker having ended
+ * before the kill. Every outage gets its own number and plan. Throws only when
+ * every try for one order escaped.
+ */
+export async function causeStuckOrders(count: number, tryOutage: OutageTry, retries: number = OUTAGE_RETRIES): Promise<StuckSetup> {
+  const setup: StuckSetup = { stuck: [], escaped: [] };
+  let next = 0;
+  for (let slot = 0; slot < count; slot += 1) {
+    const tried = await outagesForSlot(slot, next, tryOutage, retries);
+    setup.escaped.push(...tried.escaped);
+    next += tried.escaped.length + (tried.stuck === undefined ? 0 : 1);
+    if (tried.stuck === undefined) {
+      const point = DRILL_POINTS[slot % DRILL_POINTS.length];
+      const escapes = tried.escaped.map(escapeText).join("; ");
+      throw new Error(`could not leave stuck order ${slot + 1} of ${count}: all ${tried.escaped.length} outages at ${point} escaped (${escapes})`);
+    }
+    setup.stuck.push(tried.stuck);
+  }
+  return setup;
+}
+
+// ---------------------------------------------------------------------------
+// Reads tried again after a connection error
+
+const CONNECTION_CODE_TEXT = /\b(ETIMEDOUT|ECONNREFUSED|ECONNRESET)\b/;
+const MAX_CAUSE_DEPTH = 5;
+
+/**
+ * The connection error behind `error` (RETRIED_CONNECTION_CODES), looking
+ * through its `cause` chain, an AggregateError's `errors` and, last, its
+ * message, as fetch's `TypeError: fetch failed` hides it; undefined for any
+ * other error.
+ */
+export function connectionErrorCode(error: unknown, depth = 0): string | undefined {
+  if (!isRecord(error) || depth > MAX_CAUSE_DEPTH) {
+    return undefined;
+  }
+  const { code, cause, errors, message } = error;
+  if (typeof code === "string" && RETRIED_CONNECTION_CODES.has(code)) {
+    return code;
+  }
+  const inner: unknown[] = [cause, ...(Array.isArray(errors) ? errors : [])];
+  for (const candidate of inner) {
+    const found = connectionErrorCode(candidate, depth + 1);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return typeof message === "string" ? CONNECTION_CODE_TEXT.exec(message)?.[1] : undefined;
+}
+
+/** One retry of a read, as the caller hears of it. */
+export type ReadRetryNote = { attempt: number; code: string; error: string; waitMs: number };
+
+export type ReadRetry = {
+  /** How many more tries after the first. Default READ_RETRIES. */
+  retries?: number;
+  /** The first wait; each one after it is twice the one before. Default READ_BACKOFF_MS. */
+  backoffMs?: number;
+  /** Waits between tries. Default: a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+  onRetry?: (note: ReadRetryNote) => void;
+};
+
+/**
+ * Run `read`; when it fails with a connection error (connectionErrorCode), run
+ * it again after `backoffMs`, then after twice that, and so on, up to `retries`
+ * more times. For reads only: nothing that writes may run twice. Any other
+ * error, and the last connection error, is thrown as it is.
+ */
+export async function retryRead<T>(read: () => Promise<T>, options: ReadRetry = {}): Promise<T> {
+  const retries = options.retries ?? READ_RETRIES;
+  const backoffMs = options.backoffMs ?? READ_BACKOFF_MS;
+  const sleep = options.sleep ?? ((ms: number) => delay(ms));
+  let attempt = 1;
+  for (;;) {
+    try {
+      return await read();
+    } catch (error) {
+      const code = connectionErrorCode(error);
+      if (code === undefined || attempt > retries) {
+        throw error;
+      }
+      const waitMs = backoffMs * 2 ** (attempt - 1);
+      options.onRetry?.({ attempt, code, error: errorMessage(error), waitMs });
+      await sleep(waitMs);
+      attempt += 1;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -498,9 +739,13 @@ export type DrillReport = {
   commit: string;
   night: string;
   step: NightStepId;
+  /** Whether the crew was held at the start of the step when it was killed. */
+  held: boolean;
   /** AFTERLIFE_TZ: the zone the log's clock is shown in. */
   timeZone: string;
   stuck: StuckOrder[];
+  /** The setup's outages that left no stuck order, each followed by another. */
+  escaped: EscapedOutage[];
   kill: { pid: number | undefined; at: string; checkpointsOnDisk: number };
   restartPid: number | undefined;
   beforeKill: NightLogRecord[];
@@ -527,6 +772,13 @@ function killLine(report: DrillReport): string {
   return `>>> ${clockTime(report.kill.at, report.timeZone)}  SIGKILL to the crew's process tree (pid ${pid}), ${where}; ${report.kill.checkpointsOnDisk} checkpoints were on disk`;
 }
 
+/** How the kill was timed: at the hold, before any of the step's work, or as soon as the step was seen at work. */
+export function holdNote(step: NightStepId, held: boolean): string {
+  return held
+    ? `the crew was held at the start of ${step}, so the kill lands inside it; the step had done none of its work`
+    : `the crew was not held: the kill came as soon as ${step}'s started line was in the log, with the step at work`;
+}
+
 function resumeLines(report: DrillReport): string[] {
   const resume = report.afterKill.filter((record) => record.event === "night_resumed");
   return resume.length === 0 ? ["(none: the restarted crew wrote no resume line)"] : logLines(resume, report.timeZone);
@@ -536,7 +788,8 @@ function countTable(report: DrillReport): string[] {
   const header = `${"step".padEnd(10)}${"started".padStart(8)}${"finished".padStart(10)}${"checkpoints".padStart(13)}`;
   const rows = NIGHT_STEPS.map((step) => {
     const count = report.counts[step];
-    const note = step === report.step ? "   <- killed inside it, so it ran again" : "";
+    const killed = report.held ? "held at its start and killed there" : "killed inside it";
+    const note = step === report.step ? `   <- ${killed}, so it ran again` : "";
     return `${step.padEnd(10)}${String(count.started).padStart(8)}${String(count.finished).padStart(10)}${String(report.checkpoints[step]).padStart(13)}${note}`;
   });
   return [header, ...rows];
@@ -553,10 +806,22 @@ function orderLines(report: DrillReport): string[] {
   });
 }
 
+/** The setup's escaped outages, when there were any. */
+function escapedSection(escaped: readonly EscapedOutage[]): string[] {
+  return escaped.length === 0
+    ? []
+    : section("Outages that escaped during setup, each followed by another at the same crash point:", escaped.map(escapeText));
+}
+
 /** The drill's findings, as the judge reads them. */
 export function renderDrillReport(report: DrillReport): string {
   const lines = [
-    ...section("Before the kill, the end of runs/night-shift.log:", [...logLines(report.beforeKill.slice(-CONTEXT_LINES), report.timeZone), killLine(report)]),
+    ...escapedSection(report.escaped),
+    ...section("Before the kill, the end of runs/night-shift.log:", [
+      ...logLines(report.beforeKill.slice(-CONTEXT_LINES), report.timeZone),
+      killLine(report),
+      `    ${holdNote(report.step, report.held)}`,
+    ]),
     ...section(`After the restart (pid ${report.restartPid ?? "unknown"}):`, logLines(report.afterKill.slice(0, CONTEXT_LINES), report.timeZone)),
     ...section("The resume line:", resumeLines(report)),
     ...section("Each step's lines in runs/night-shift.jsonl and its checkpoints in checkpoints.jsonl:", countTable(report)),
@@ -584,14 +849,17 @@ export function drillBaseEnv(env: Env): Env {
 /**
  * The crew's environment: keyless whatever `env` says, the clone's shop
  * database and the drill's services, and CORONER_STUCK_AFTER_MS=0, because
- * every worker the outages killed is known to be dead.
+ * every worker the outages killed is known to be dead. With `holdIn`, the crew
+ * holds at the start of that step (AFTERLIFE_NIGHT_HOLD_IN): only on its first
+ * run, never on the restart.
  */
-export function drillCrewEnv(env: Env, shop: { dbPath: string; urls: ServiceUrls }): Env {
+export function drillCrewEnv(env: Env, shop: { dbPath: string; urls: ServiceUrls }, holdIn?: NightStepId): Env {
   return {
     ...drillBaseEnv(env),
     ...shopEnv({ services: shop.urls, dbPath: shop.dbPath }),
     [LIVE_ENV]: "0",
     [STUCK_AFTER_ENV]: "0",
+    ...(holdIn === undefined ? {} : { [NIGHT_HOLD_ENV]: holdIn }),
   };
 }
 
@@ -680,7 +948,9 @@ export async function makeThrowawayClone(source: string, parent: string = tmpdir
 // ---------------------------------------------------------------------------
 // The drill's parts
 
-export type DrillOptions = DrillArgs & {
+export type DrillOptions = Omit<DrillArgs, "hold"> & {
+  /** Whether the crew is held at the start of the step and killed there. Default: holdByDefault. */
+  hold?: boolean;
   /** The checkout to clone. */
   source: string;
   /** The environment every child starts from. */
@@ -703,6 +973,7 @@ type DrillContext = {
   dir: string;
   night: string;
   step: NightStepId;
+  hold: boolean;
   stuckOrders: number;
   runsDir: string;
   jsonPath: string;
@@ -725,6 +996,7 @@ function drillContext(dir: string, options: DrillOptions): DrillContext {
     dir,
     night: options.night,
     step: options.step,
+    hold: options.hold ?? holdByDefault(options.step),
     stuckOrders: options.stuckOrders,
     runsDir,
     jsonPath: nightLogPaths(runsDir).json,
@@ -796,12 +1068,17 @@ async function startDrillServices(ctx: DrillContext): Promise<ServiceUrls> {
   throw new Error(`the services did not start: ${what}; see ${childLogPath(ctx.runsDir, "services")}`);
 }
 
-/** The drill's outage number `index`: a kill at the next of DRILL_POINTS, and nothing else. */
-export function drillOutage(index: number, seed: number = DRILL_SEED): OutagePlan {
+/**
+ * The drill's outage number `index`, for stuck order number `slot` (by default
+ * the same): a kill at the slot's crash point, the next of DRILL_POINTS, and
+ * nothing else. Each outage number has its own seed, so an outage that follows
+ * an escaped one at the same point has a plan of its own.
+ */
+export function drillOutage(index: number, slot: number = index): OutagePlan {
   return {
     index,
     waitMs: 0,
-    crash: { jobId: OUTAGE_JOB_ID, point: DRILL_POINTS[index % DRILL_POINTS.length], seed: outageSeed(seed, index) },
+    crash: { jobId: OUTAGE_JOB_ID, point: DRILL_POINTS[slot % DRILL_POINTS.length], seed: outageSeed(DRILL_SEED, index) },
     disruption: { kind: "none" },
   };
 }
@@ -823,7 +1100,7 @@ export function cloneCrash(
     });
 }
 
-/** The outage generator's log lines: to the drill's log, and the six that matter to the clone's night log, with role chaos. */
+/** The outage generator's log lines: to the drill's log, and its outage lines (CHAOS_EVENTS) to the clone's night log, with role chaos. */
 function outageLogger(ctx: DrillContext): Logger {
   const route = chaosRouter();
   const shift = nightLog({ night: ctx.night, dir: ctx.runsDir, timeZone: ctx.timeZone });
@@ -837,57 +1114,73 @@ function outageLogger(ctx: DrillContext): Logger {
 }
 
 /**
- * Leave `stuckOrders` orders stuck the way a night does: place one order, then
- * let chaos/outage.ts start a real legacy worker on it and SIGKILL it mid-job.
- * Throws when an outage leaves no stuck order.
+ * Leave `stuckOrders` orders stuck the way a night does: let chaos/outage.ts
+ * start a real legacy worker on the oldest PENDING order (placing one when
+ * there is none) and SIGKILL it mid-job. An outage whose order escaped is
+ * followed by another at the same crash point (causeStuckOrders); an order it
+ * left PENDING is the next one's. Throws only when every try escaped.
  */
-async function leaveStuckOrders(ctx: DrillContext, urls: ServiceUrls): Promise<StuckOrder[]> {
+async function leaveStuckOrders(ctx: DrillContext, urls: ServiceUrls): Promise<StuckSetup> {
   ensureParentDir(ctx.dbPath);
   const db = openShopDb(ctx.dbPath);
   const next = orderStream(DRILL_SEED);
   const log = outageLogger(ctx);
-  const stuck: StuckOrder[] = [];
-  try {
-    for (let index = 0; index < ctx.stuckOrders; index += 1) {
+  const tryOutage: OutageTry = async (plan) => {
+    if (listOrdersByStatus(db, "PENDING").length === 0) {
       placeNextOrder(db, next);
-      const outage = drillOutage(index);
-      const result = await causeOutage(outage, {
-        services: urls,
-        dbPath: ctx.dbPath,
-        tagCharges: true,
-        normalSearchLagMs: DEFAULT_SEARCH_LAG_MS,
-        reachTimeoutMs: ctx.timeouts.reachMs,
-        settleMs: 0,
-        log,
-        crash: cloneCrash(ctx.dir),
-      });
-      const order = result.order;
-      if (order?.outcome !== "order_stuck") {
-        throw new Error(`outage ${index} left no stuck order: ${result.error ?? order?.outcome ?? "no order"}`);
-      }
-      stuck.push({ orderId: order.id, point: outage.crash.point, planHash: result.planHash });
     }
+    return await causeOutage(plan, {
+      services: urls,
+      dbPath: ctx.dbPath,
+      tagCharges: true,
+      normalSearchLagMs: DEFAULT_SEARCH_LAG_MS,
+      reachTimeoutMs: ctx.timeouts.reachMs,
+      settleMs: 0,
+      log,
+      crash: cloneCrash(ctx.dir),
+    });
+  };
+  try {
+    return await causeStuckOrders(ctx.stuckOrders, tryOutage);
   } finally {
     db.close();
   }
-  return stuck;
 }
 
-function startCrew(ctx: DrillContext, urls: ServiceUrls): RunningChild {
-  return launchChild(ctx, {
+/** The crew's process, and whether it has printed the marker of a hold at the start of `holdIn`. */
+type Crew = { running: RunningChild; held: () => boolean };
+
+/** Start crew/run-night.ts in the clone; with `holdIn`, held at the start of that step. */
+function startCrew(ctx: DrillContext, urls: ServiceUrls, holdIn?: NightStepId): Crew {
+  let held = false;
+  const running = launchChild(ctx, {
     name: "crew",
     label: "the crew",
     args: [join(ctx.dir, "crew", "run-night.ts"), "--night", ctx.night],
-    env: drillCrewEnv(ctx.env, { dbPath: ctx.dbPath, urls }),
+    env: drillCrewEnv(ctx.env, { dbPath: ctx.dbPath, urls }, holdIn),
     cwd: ctx.dir,
+    onLine: (line) => {
+      if (holdIn !== undefined && parseNightHold(line)?.nightHold === holdIn) {
+        held = true;
+      }
+    },
   });
+  return { running, held: () => held };
 }
 
-/** Read the night's log every POLL_MS until the crew is inside the step, or the wait is over some other way. */
-async function waitUntilInside(ctx: DrillContext, crew: RunningChild): Promise<WaitStatus | "timeout"> {
+/**
+ * Read the night's log every POLL_MS until the crew is inside the step (and,
+ * when it is held, has printed the hold's marker), or the wait is over some
+ * other way.
+ */
+async function waitUntilInside(ctx: DrillContext, crew: Crew): Promise<WaitStatus | "timeout"> {
   const giveUpAt = Date.now() + ctx.timeouts.stepMs;
   while (Date.now() < giveUpAt) {
-    const status = classifyWait(readNightRecords(ctx.jsonPath, ctx.night), ctx.step, hasExited(crew));
+    const records = readNightRecords(ctx.jsonPath, ctx.night);
+    const exited = hasExited(crew.running);
+    const status = ctx.hold
+      ? classifyHeldWait(records, ctx.step, exited, crew.held())
+      : classifyWait(records, ctx.step, exited);
     if (status !== undefined) {
       return status;
     }
@@ -898,7 +1191,7 @@ async function waitUntilInside(ctx: DrillContext, crew: RunningChild): Promise<W
 
 const MISSED: Readonly<Record<Exclude<WaitStatus, "inside"> | "timeout", (ctx: DrillContext) => string>> = {
   ended: (ctx) =>
-    `${ctx.step} started and finished between two looks at the log, so it could not be killed inside; try a slower step such as probe, or more stuck orders (--stuck)`,
+    `${ctx.step} started and finished between two looks at the log, so it could not be killed inside; run the drill again with --hold, which holds the crew at the start of ${ctx.step}`,
   "night-ended": (ctx) => `the night ended before ${ctx.step} started; see ${ctx.jsonPath}`,
   "crew-exited": (ctx) => `the crew exited before it was inside ${ctx.step}; see ${childLogPath(ctx.runsDir, "crew")}`,
   timeout: (ctx) => `the crew was not inside ${ctx.step} within ${durationText(ctx.timeouts.stepMs)}`,
@@ -927,14 +1220,22 @@ async function waitForNight(ctx: DrillContext, crew: RunningChild): Promise<Chil
   throw new Error(`the restarted crew did not finish the night within ${durationText(ctx.timeouts.finishMs)}`);
 }
 
-/** Every invariant on each order the drill left stuck, read from the clone's shop and the services. */
+/**
+ * Every invariant on each order the drill left stuck, read from the clone's
+ * shop and the services. These are reads, so each is tried again after a
+ * connection error (retryRead).
+ */
 async function checkOrders(ctx: DrillContext, urls: ServiceUrls, stuck: readonly StuckOrder[]): Promise<OrderCheck[]> {
   const db = openShopDb(ctx.dbPath);
   try {
     const clients = createServiceClients(urls);
     const checks: OrderCheck[] = [];
     for (const order of stuck) {
-      const snapshot = await takeSnapshot(order.orderId, db, clients);
+      const onRetry = (note: ReadRetryNote): void => {
+        const { attempt, code, error, waitMs } = note;
+        ctx.log({ service: DRILL_NAME, event: "read_retried", order_id: order.orderId, attempt, code, error, wait_ms: waitMs });
+      };
+      const snapshot = await retryRead(() => takeSnapshot(order.orderId, db, clients), { onRetry });
       checks.push({ orderId: order.orderId, status: snapshot.order?.status ?? null, results: checkInvariants(snapshot) });
     }
     return checks;
@@ -952,27 +1253,44 @@ async function stopChildren(ctx: DrillContext): Promise<void> {
   }
 }
 
-function stuckLines(stuck: readonly StuckOrder[]): string {
-  const lines = stuck.map((order) => `  ${order.orderId}: its legacy worker was SIGKILLed at ${order.point} (plan ${order.planHash.slice(0, 12)})`);
-  return `Left ${stuck.length} stuck orders the honest way, each by a real outage (chaos/outage.ts):\n${lines.join("\n")}\n`;
+/** What setup did: the stuck orders, and every outage that escaped on the way. */
+export function setupLines(setup: StuckSetup): string {
+  const stuck = setup.stuck.map(
+    (order) => `  ${order.orderId}: its legacy worker was SIGKILLed at ${order.point} (plan ${order.planHash.slice(0, 12)})`,
+  );
+  const lines = [`Left ${setup.stuck.length} stuck orders the honest way, each by a real outage (chaos/outage.ts):`, ...stuck];
+  if (setup.escaped.length > 0) {
+    lines.push(
+      `${setup.escaped.length} ${setup.escaped.length === 1 ? "outage" : "outages"} escaped, each followed by another at the same crash point:`,
+      ...setup.escaped.map((escaped) => `  ${escapeText(escaped)}`),
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** The line that says the night started and what the drill waits for. */
+function crewStartedLine(ctx: DrillContext, pid: number | undefined): string {
+  const how = ctx.hold ? ", to hold it at its start" : "";
+  return `Started a keyless night (${ctx.night}) with crew/run-night.ts, pid ${pid ?? "unknown"}; waiting until it is inside ${stepLabel(ctx.step)}${how}...\n`;
 }
 
 /** Everything after the clone is made: the services, the outages, the night, the kill, the restart and the proof. */
 async function drillIn(ctx: DrillContext, clone: ThrowawayClone): Promise<DrillReport> {
   const urls = await startDrillServices(ctx);
   ctx.print(`The services are up: ${SERVICE_NAMES.map((name) => `${name} ${urls[name]}`).join(", ")}\n`);
-  const stuck = await leaveStuckOrders(ctx, urls);
-  ctx.print(stuckLines(stuck));
-  const first = startCrew(ctx, urls);
-  ctx.print(`Started a keyless night (${ctx.night}) with crew/run-night.ts, pid ${first.pid ?? "unknown"}; waiting until it is inside ${stepLabel(ctx.step)}...\n`);
+  const setup = await leaveStuckOrders(ctx, urls);
+  const { stuck } = setup;
+  ctx.print(setupLines(setup));
+  const first = startCrew(ctx, urls, ctx.hold ? ctx.step : undefined);
+  ctx.print(crewStartedLine(ctx, first.running.pid));
   const status = await waitUntilInside(ctx, first);
   if (status !== "inside") {
     throw new Error(MISSED[status](ctx));
   }
-  const kill = await pullThePlug(ctx, first);
-  ctx.print(`Pulled the plug: SIGKILL to the crew's process tree (pid ${kill.pid ?? "unknown"}).\n`);
-  const second = startCrew(ctx, urls);
-  ctx.print(`Started the crew again, pid ${second.pid ?? "unknown"}; waiting for the night to finish...\n`);
+  const kill = await pullThePlug(ctx, first.running);
+  ctx.print(`Pulled the plug: SIGKILL to the crew's process tree (pid ${kill.pid ?? "unknown"}); ${holdNote(ctx.step, ctx.hold)}.\n`);
+  const second = startCrew(ctx, urls).running;
+  ctx.print(`Started the crew again, pid ${second.pid ?? "unknown"}, with no hold; waiting for the night to finish...\n`);
   const finishExit = await waitForNight(ctx, second);
   const afterKill = readNightRecords(ctx.jsonPath, ctx.night).slice(kill.beforeKill.length);
   const checkpoints = countCheckpoints(readCheckpointLines(ctx.historyPath));
@@ -983,8 +1301,10 @@ async function drillIn(ctx: DrillContext, clone: ThrowawayClone): Promise<DrillR
     commit: clone.commit,
     night: ctx.night,
     step: ctx.step,
+    held: ctx.hold,
     timeZone: ctx.timeZone,
     stuck,
+    escaped: setup.escaped,
     kill: { pid: kill.pid, at: kill.at, checkpointsOnDisk: kill.checkpointsOnDisk },
     restartPid: second.pid,
     beforeKill: kill.beforeKill,

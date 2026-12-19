@@ -1,24 +1,39 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { LIVE_ENV_VARS } from "@future-agi/omega-core/testing";
 import { CRASH_POINT_ENV } from "./chaos/crashpoints.ts";
 import type { CrashPointKill, CrashPointRun } from "./chaos/harness.ts";
 import { INVARIANT_NAMES } from "./chaos/invariants.ts";
-import { OUTAGE_JOB_ID } from "./chaos/outage.ts";
+import { OUTAGE_JOB_ID, type OutagePlan, type OutageResult } from "./chaos/outage.ts";
 import { NIGHT_STEPS, type NightStepId } from "./crew/agents.ts";
 import type { NightLogRecord } from "./crew/log.ts";
-import { NIGHT_CRASH_ENV } from "./crew/night.ts";
+import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV } from "./crew/night.ts";
 import { execCommand, mustSucceed } from "./crew/surgeon/exec.ts";
 import { ROOT } from "./night-shift.ts";
 import type { LogEntry } from "./services/kit/http.ts";
 import {
+  causeStuckOrders,
+  chooseHold,
+  classifyHeldWait,
   classifyWait,
   CLONE_PREFIX,
   cloneCrash,
+  connectionErrorCode,
   countCheckpoints,
   countStepLines,
   COVERAGE_ENV,
@@ -28,6 +43,10 @@ import {
   drillOutage,
   drillServicesEnv,
   drillVerdict,
+  escapedOutageOf,
+  escapeText,
+  holdByDefault,
+  holdNote,
   isNightStep,
   logLines,
   makeThrowawayClone,
@@ -42,7 +61,9 @@ import {
   removeLink,
   renderDrillReport,
   requireStep,
+  retryRead,
   runDrill,
+  setupLines,
   SIGNAL_EXIT_CODE,
   stepEvent,
   stepInside,
@@ -52,7 +73,10 @@ import {
   type CheckpointLine,
   type DrillEvidence,
   type DrillReport,
+  type EscapedOutage,
   type OrderCheck,
+  type OutageTry,
+  type ReadRetryNote,
   type SignalStop,
 } from "./pull-the-plug.ts";
 
@@ -94,12 +118,13 @@ function goodEvidence(): DrillEvidence {
 }
 
 describe("the drill's arguments", () => {
-  it("kills inside probe by default, tonight, with three stuck orders, and keeps the clone", () => {
+  it("kills inside probe by default, mid-work, tonight, with three stuck orders, and keeps the clone", () => {
     assert.deepEqual(parseDrillArgs([], `${NIGHT}T23:59:00.000Z`), {
       step: "probe",
       night: NIGHT,
       stuckOrders: DEFAULT_STUCK_ORDERS,
       clean: false,
+      hold: false,
     });
   });
 
@@ -109,7 +134,22 @@ describe("the drill's arguments", () => {
       night: "2026-12-18",
       stuckOrders: 5,
       clean: true,
+      hold: false,
     });
+  });
+
+  it("holds the crew at the start of sweep, resurrect and report, and kills probe, operate and gate mid-work, unless told otherwise", () => {
+    const held = NIGHT_STEPS.filter((step) => parseDrillArgs(["--step", step]).hold);
+    assert.deepEqual(held, ["sweep", "resurrect", "report"]);
+    assert.deepEqual(NIGHT_STEPS.filter(holdByDefault), held);
+    assert.equal(parseDrillArgs(["--step", "probe", "--hold"]).hold, true);
+    assert.equal(parseDrillArgs(["--step", "report", "--no-hold"]).hold, false);
+    assert.equal(parseDrillArgs(["--hold"]).step, "probe");
+    assert.throws(() => parseDrillArgs(["--hold", "--no-hold"]), /--hold and --no-hold cannot both be given/);
+    assert.equal(chooseHold("gate"), false);
+    assert.equal(chooseHold("gate", true), true);
+    assert.equal(chooseHold("sweep", false, true), false);
+    assert.equal(chooseHold("sweep"), true);
   });
 
   it("refuses a step the night does not have, a night that is not a date, a bad count and anything else", () => {
@@ -181,6 +221,16 @@ describe("reading the night's log back", () => {
     assert.deepEqual(counts.resurrect, { started: 2, finished: 1, failed: 1 });
     assert.deepEqual(counts.probe, { started: 1, finished: 1, failed: 0 });
     assert.deepEqual(counts.report, { started: 0, finished: 0, failed: 0 });
+  });
+
+  it("waits, with the crew held, until the hold's marker is printed, and then calls it inside", () => {
+    const inside = [...ran("sweep", "resurrect", "probe", "operate", "gate"), record("report_started")];
+    assert.equal(classifyHeldWait(inside, "report", false, false), undefined, "started, but not yet held");
+    assert.equal(classifyHeldWait(inside, "report", false, true), "inside");
+    assert.equal(classifyHeldWait(inside, "report", true, true), "crew-exited");
+    assert.equal(classifyHeldWait(ran("sweep", "resurrect", "probe", "operate", "gate", "report"), "report", false, false), "ended");
+    assert.equal(classifyHeldWait([...ran("sweep"), record("night_failed")], "report", false, false), "night-ended");
+    assert.equal(classifyHeldWait(ran("sweep"), "report", false, false), undefined);
   });
 
   it("tells when the wait for the step is over, and how", () => {
@@ -321,11 +371,13 @@ describe("the drill's report", () => {
       commit: "f1eca92",
       night: NIGHT,
       step: evidence.step,
+      held: false,
       timeZone: "UTC",
       stuck: [
         { orderId: "ord-1", point: "after-reserve", planHash: HASH },
         { orderId: "ord-2", point: "after-charge", planHash: HASH },
       ],
+      escaped: [],
       kill: { pid: 4242, at: `${NIGHT}T03:12:00.000Z`, checkpointsOnDisk: 3 },
       restartPid: 4343,
       beforeKill: [...evidence.beforeKill],
@@ -347,6 +399,43 @@ describe("the drill's report", () => {
     assert.ok(text.includes("ord-1 (killed at after-reserve, plan 0123456789ab): now DONE, 7 of 7 invariants hold"), text);
     assert.ok(text.includes("PASS: no finished step ran twice, and the killed step ran again."), text);
     assert.ok(text.includes("[ok]   the kill landed inside step 3 of 6, probe"), text);
+    assert.ok(
+      text.includes("3 checkpoints were on disk\n      the crew was not held: the kill came as soon as probe's started line was in the log, with the step at work"),
+      text,
+    );
+    assert.doesNotMatch(text, /escaped/, "no outage escaped");
+  });
+
+  it("says plainly when the crew was held at the start of the step, and lists the outages that escaped during setup", () => {
+    const evidence: DrillEvidence = {
+      ...goodEvidence(),
+      step: "report",
+      beforeKill: [record("night_started"), ...ran("sweep", "resurrect", "probe", "operate", "gate"), record("report_started")],
+      afterKill: [resumedAt("report"), ...ran("report"), record("night_finished")],
+    };
+    const escaped: EscapedOutage = {
+      outage: 2,
+      point: "after-shipment",
+      planHash: HASH,
+      orderId: "ord_13_000003",
+      status: "FAILED",
+      outcome: "order_escaped",
+      reason: "fetch failed",
+    };
+    const text = renderDrillReport({ ...reportOf(evidence), held: true, escaped: [escaped] });
+    assert.ok(
+      text.includes("the crew was held at the start of report, so the kill lands inside it; the step had done none of its work"),
+      text,
+    );
+    assert.match(text, /report\s+2\s+1\s+1 {3}<- held at its start and killed there, so it ran again/);
+    assert.ok(
+      text.includes(
+        "Outages that escaped during setup, each followed by another at the same crash point:\n  outage 2 escaped: order ord_13_000003 ended FAILED before after-shipment: fetch failed",
+      ),
+      text,
+    );
+    assert.ok(text.includes("PASS: no finished step ran twice, and the killed step ran again."), text);
+    assert.equal(holdNote("sweep", true), "the crew was held at the start of sweep, so the kill lands inside it; the step had done none of its work");
   });
 
   it("says FAIL, and which check failed", () => {
@@ -376,6 +465,7 @@ describe("the drill's children", () => {
       DISCORD_WEBHOOK_URL: "https://discord.example/hook",
       [CRASH_POINT_ENV]: "after-charge",
       [NIGHT_CRASH_ENV]: "after-sweep",
+      [NIGHT_HOLD_ENV]: "gate",
       NODE_TEST_CONTEXT: "child-v8",
       [COVERAGE_ENV]: "/tmp/coverage",
       SHOP_DB: "/srv/afterlife/shop.db",
@@ -403,6 +493,7 @@ describe("the drill's children", () => {
       "DISCORD_WEBHOOK_URL",
       CRASH_POINT_ENV,
       NIGHT_CRASH_ENV,
+      NIGHT_HOLD_ENV,
       "NODE_TEST_CONTEXT",
       COVERAGE_ENV,
       "DURABLE_DIR",
@@ -413,7 +504,11 @@ describe("the drill's children", () => {
     for (const name of gone.filter((variable) => variable !== "AFTERLIFE_LIVE")) {
       assert.equal(Object.hasOwn(env, name), false, `${name} is not passed on`);
     }
+    const held = drillCrewEnv(judge, { dbPath: join("clone", "shop.db"), urls }, "report");
+    assert.equal(held[NIGHT_HOLD_ENV], "report", "the drill's own hold, on the crew's first run");
+    assert.equal(held.SHOP_DB, join("clone", "shop.db"));
     const services = drillServicesEnv(judge, join("tmp", "clone"));
+    assert.equal(Object.hasOwn(services, NIGHT_HOLD_ENV), false);
     assert.equal(services.SERVICES_BASE_PORT, "0");
     assert.equal(services.SERVICES_DATA_DIR, join("tmp", "clone", ".afterlife", "services"));
     assert.equal(Object.hasOwn(services, "SHOP_DB"), false);
@@ -440,6 +535,9 @@ describe("the drill's children", () => {
     );
     assert.deepEqual(drillOutage(1), plans[1], "the same index always gives the same plan");
     assert.notEqual(plans[0].crash.seed, plans[3].crash.seed);
+    const retry = drillOutage(4, 2);
+    assert.deepEqual([retry.index, retry.crash.point], [4, "after-shipment"], "an outage for stuck order 3 kills at its point");
+    assert.notEqual(retry.crash.seed, plans[2].crash.seed, "with a plan of its own");
   });
 
   it("makes the clone's legacy worker the victim, writing no coverage", async () => {
@@ -462,6 +560,180 @@ describe("the drill's children", () => {
     assert.equal(runs[0].command.env[COVERAGE_ENV], undefined);
     assert.ok(Object.hasOwn(runs[0].command.env, COVERAGE_ENV), "set to undefined, so the harness's own environment cannot fill it in");
     assert.equal(runs[0].plan, plan);
+  });
+});
+
+describe("the drill's setup: outages until enough orders are stuck", () => {
+  type Plan = { order?: OutageResult["order"]; error?: string };
+
+  /** Answers each outage with the next of `plans`, and records every outage it was asked for. */
+  function scripted(plans: readonly Plan[]): { tried: OutagePlan[]; tryOutage: OutageTry } {
+    const tried: OutagePlan[] = [];
+    const tryOutage: OutageTry = async (outage) => {
+      const plan = plans[tried.length] ?? {};
+      tried.push(outage);
+      return {
+        outage,
+        planHash: `hash-${outage.index}`,
+        killed: plan.order?.outcome === "order_stuck",
+        ...(plan.order === undefined ? {} : { order: plan.order }),
+        ...(plan.error === undefined ? {} : { error: plan.error }),
+      };
+    };
+    return { tried, tryOutage };
+  }
+
+  const stuckAs = (id: string): Plan => ({ order: { id, status: "PROCESSING", outcome: "order_stuck" } });
+  const failedFirst: Plan = { order: { id: "ord_13_000003", status: "FAILED", outcome: "order_escaped", reason: "fetch failed" } };
+
+  it("follows an escaped outage with another at the same crash point, and setup still passes", async () => {
+    const { tried, tryOutage } = scripted([stuckAs("ord_a"), failedFirst, stuckAs("ord_b"), stuckAs("ord_c")]);
+    const setup = await causeStuckOrders(3, tryOutage);
+    assert.deepEqual(
+      tried.map((outage) => [outage.index, outage.crash.point]),
+      [
+        [0, "after-reserve"],
+        [1, "after-charge"],
+        [2, "after-charge"],
+        [3, "after-shipment"],
+      ],
+    );
+    assert.deepEqual(setup.stuck, [
+      { orderId: "ord_a", point: "after-reserve", planHash: "hash-0" },
+      { orderId: "ord_b", point: "after-charge", planHash: "hash-2" },
+      { orderId: "ord_c", point: "after-shipment", planHash: "hash-3" },
+    ]);
+    assert.deepEqual(setup.escaped, [
+      {
+        outage: 1,
+        point: "after-charge",
+        planHash: "hash-1",
+        orderId: "ord_13_000003",
+        status: "FAILED",
+        outcome: "order_escaped",
+        reason: "fetch failed",
+      },
+    ]);
+    assert.equal(
+      setupLines(setup),
+      [
+        "Left 3 stuck orders the honest way, each by a real outage (chaos/outage.ts):",
+        "  ord_a: its legacy worker was SIGKILLed at after-reserve (plan hash-0)",
+        "  ord_b: its legacy worker was SIGKILLed at after-charge (plan hash-2)",
+        "  ord_c: its legacy worker was SIGKILLed at after-shipment (plan hash-3)",
+        "1 outage escaped, each followed by another at the same crash point:",
+        "  outage 1 escaped: order ord_13_000003 ended FAILED before after-charge: fetch failed",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("fails setup only when every try at one crash point escaped, and says how each did", async () => {
+    const noOrder: Plan = { error: "no PENDING order within 60000 ms" };
+    const { tried, tryOutage } = scripted([failedFirst, noOrder, failedFirst, failedFirst, stuckAs("ord_never")]);
+    await assert.rejects(
+      causeStuckOrders(2, tryOutage),
+      /^Error: could not leave stuck order 1 of 2: all 4 outages at after-reserve escaped \(outage 0 escaped: order ord_13_000003 ended FAILED before after-reserve: fetch failed; outage 1 escaped: it found no order to kill a worker on: no PENDING order within 60000 ms; outage 2 escaped/,
+    );
+    assert.equal(tried.length, 4, "one outage and three more, then it gives up");
+    const { tryOutage: once } = scripted([failedFirst, stuckAs("ord_a")]);
+    await assert.rejects(causeStuckOrders(1, once, 0), /all 1 outages at after-reserve escaped/);
+  });
+
+  it("says how each outage escaped", () => {
+    const base: EscapedOutage = {
+      outage: 5,
+      point: "after-shipment",
+      planHash: "hash-5",
+      orderId: "ord_x",
+      status: "DONE",
+      outcome: "order_escaped",
+      reason: null,
+    };
+    assert.equal(escapeText(base), "outage 5 escaped: order ord_x ended DONE before after-shipment");
+    assert.equal(
+      escapeText({ ...base, outcome: "double_picked" }),
+      "outage 5 escaped: two legacy workers ran order ord_x, which ended DONE",
+    );
+    assert.equal(escapeText({ ...base, status: "PENDING" }), "outage 5 escaped: order ord_x is PENDING, not stuck, after after-shipment");
+    assert.equal(escapeText({ ...base, status: null }), "outage 5 escaped: order ord_x is gone, not stuck, after after-shipment");
+    const plan = { index: 7, waitMs: 0, crash: { jobId: OUTAGE_JOB_ID, point: "after-reserve" as const, seed: 1 }, disruption: { kind: "none" as const } };
+    assert.deepEqual(escapedOutageOf({ outage: plan, planHash: "h", killed: false, error: "the job did not reach its crash point" }), {
+      outage: 7,
+      point: "after-reserve",
+      planHash: "h",
+      orderId: null,
+      status: null,
+      outcome: null,
+      reason: "the job did not reach its crash point",
+    });
+  });
+});
+
+describe("the drill's reads, tried again after a connection error", () => {
+  /** An error as fetch throws it when the connection fails with `code`. */
+  function fetchFailed(code: string): TypeError {
+    return new TypeError("fetch failed", { cause: Object.assign(new Error(`connect ${code} 127.0.0.1:4100`), { code }) });
+  }
+
+  it("finds the connection error behind fetch's error, its causes and an AggregateError's errors", () => {
+    assert.equal(connectionErrorCode(fetchFailed("ETIMEDOUT")), "ETIMEDOUT");
+    assert.equal(connectionErrorCode(fetchFailed("ECONNREFUSED")), "ECONNREFUSED");
+    const reset = new AggregateError([new Error("x"), Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })], "");
+    assert.equal(connectionErrorCode(new TypeError("fetch failed", { cause: reset })), "ECONNRESET");
+    assert.equal(connectionErrorCode(new Error("connect ETIMEDOUT 127.0.0.1:4100")), "ETIMEDOUT", "by its message, when it has no code");
+    assert.equal(connectionErrorCode(fetchFailed("ENOTFOUND")), undefined);
+    assert.equal(connectionErrorCode(new Error("payments service replied 503 service_unavailable")), undefined);
+    assert.equal(connectionErrorCode("ETIMEDOUT"), undefined);
+    const loop = new Error("loop") as Error & { cause?: unknown };
+    loop.cause = loop;
+    assert.equal(connectionErrorCode(loop), undefined, "a cause that loops ends the search");
+  });
+
+  it("tries a read again after ETIMEDOUT, after a short wait, and returns what it read", async () => {
+    const waits: number[] = [];
+    const notes: ReadRetryNote[] = [];
+    let calls = 0;
+    const read = async (): Promise<string> => {
+      calls += 1;
+      if (calls === 1) {
+        throw fetchFailed("ETIMEDOUT");
+      }
+      return "the snapshot";
+    };
+    const sleep = async (ms: number): Promise<void> => {
+      waits.push(ms);
+    };
+    assert.equal(await retryRead(read, { backoffMs: 10, sleep, onRetry: (note) => notes.push(note) }), "the snapshot");
+    assert.equal(calls, 2);
+    assert.deepEqual(waits, [10]);
+    assert.deepEqual(notes, [{ attempt: 1, code: "ETIMEDOUT", error: "fetch failed", waitMs: 10 }]);
+  });
+
+  it("gives up after three more tries, waiting twice as long each time, and throws the last error", async () => {
+    const waits: number[] = [];
+    let calls = 0;
+    const error = fetchFailed("ECONNREFUSED");
+    const read = async (): Promise<string> => {
+      calls += 1;
+      throw error;
+    };
+    const sleep = async (ms: number): Promise<void> => {
+      waits.push(ms);
+    };
+    await assert.rejects(retryRead(read, { backoffMs: 10, sleep }), (thrown) => thrown === error);
+    assert.equal(calls, 4);
+    assert.deepEqual(waits, [10, 20, 40]);
+  });
+
+  it("throws any other error at once", async () => {
+    let calls = 0;
+    const read = async (): Promise<string> => {
+      calls += 1;
+      throw new Error("no such order");
+    };
+    await assert.rejects(retryRead(read, { sleep: async () => assert.fail("no wait") }), /no such order/);
+    assert.equal(calls, 1);
   });
 });
 
@@ -608,11 +880,67 @@ describe("Ctrl+C during the drill", () => {
   });
 });
 
+/** The non-blank lines of a command's output. */
+function pathsIn(output: string): string[] {
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
+
+/**
+ * A git repository under `parent` whose HEAD is this working tree's code: a
+ * clone of this checkout with every changed tracked file and every untracked
+ * `.ts` file copied in and committed, and node_modules linked. The drill
+ * clones HEAD, so without it the drill would run the last commit's crew, not
+ * the code under test.
+ */
+async function workingTreeSource(parent: string): Promise<string> {
+  const git = (cwd: string, args: readonly string[]): Promise<string> => mustSucceed(execCommand, "git", args, { cwd });
+  const source = join(parent, "source");
+  await git(parent, ["clone", "--quiet", ROOT, source]);
+  const changed = pathsIn(await git(ROOT, ["diff", "--name-only", "HEAD"]));
+  const untracked = pathsIn(await git(ROOT, ["ls-files", "--others", "--exclude-standard"])).filter((path) => path.endsWith(".ts"));
+  for (const path of [...changed, ...untracked]) {
+    const from = join(ROOT, path);
+    const to = join(source, path);
+    if (existsSync(from)) {
+      mkdirSync(dirname(to), { recursive: true });
+      copyFileSync(from, to);
+    } else {
+      rmSync(to, { force: true });
+    }
+  }
+  await git(source, ["add", "-A"]);
+  const identity = ["-c", "user.name=Drill", "-c", "user.email=drill@example.invalid", "-c", "commit.gpgsign=false"];
+  await git(source, [...identity, "commit", "--quiet", "--allow-empty", "-m", "the working tree, for the drill"]);
+  // Linked after the commit, so the link is never committed.
+  symlinkSync(join(ROOT, "node_modules"), join(source, "node_modules"), "junction");
+  return source;
+}
+
 describe("the drill, end to end", () => {
+  let parent: string;
+  let source: string;
+
+  before(async () => {
+    parent = mkdtempSync(join(tmpdir(), "afterlife-drill-source-"));
+    source = await workingTreeSource(parent);
+  }, { timeout: 120_000 });
+
+  after(() => {
+    if (parent === undefined) {
+      return;
+    }
+    // The link first, so this checkout's node_modules is never followed.
+    removeClone(join(parent, "source"));
+    rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
+  });
+
   it("kills the crew inside probe, brings the night back, and proves no finished step ran twice", { timeout: 240_000 }, async () => {
     const printed: string[] = [];
     const report = await runDrill({
-      source: ROOT,
+      source,
       step: "probe",
       night: NIGHT,
       stuckOrders: 2,
@@ -640,5 +968,35 @@ describe("the drill, end to end", () => {
     assert.match(output, /Deleted the clone \(--clean\)/);
     assert.equal(existsSync(report.clone), false, "--clean deleted the clone");
     assert.ok(existsSync(join(ROOT, "node_modules", "@future-agi", "omega-core")), "this checkout's node_modules is untouched");
+    assert.equal(report.held, false, "probe is killed mid-work");
+    assert.match(output, /the crew was not held: the kill came as soon as probe's started line was in the log/);
+  });
+
+  it("holds the crew at the start of report, kills it there, and the restarted crew runs report again, and only report", { timeout: 240_000 }, async () => {
+    const printed: string[] = [];
+    const report = await runDrill({
+      source,
+      step: "report",
+      night: NIGHT,
+      stuckOrders: 1,
+      clean: true,
+      env: { ...process.env, MATRIX_POINTS: "after-charge" },
+      timeouts: { stepMs: 180_000, finishMs: 120_000 },
+      print: (text) => printed.push(text),
+      log: () => undefined,
+    });
+    const output = printed.join("");
+    assert.equal(report.held, true, "report is held by default");
+    assert.equal(report.verdict.ok, true, output);
+    assert.deepEqual(report.counts.report, { started: 2, finished: 1, failed: 0 });
+    for (const step of NIGHT_STEPS.slice(0, -1)) {
+      assert.deepEqual(report.counts[step], { started: 1, finished: 1, failed: 0 }, step);
+      assert.equal(report.checkpoints[step], 1, `${step} has one checkpoint`);
+    }
+    assert.equal(report.beforeKill.at(-1)?.event, "report_started", "the kill landed with report started and nothing after it");
+    assert.match(output, /the crew was held at the start of report, so the kill lands inside it; the step had done none of its work/);
+    assert.match(output, /picked up again from step 6 of 6/);
+    assert.match(output, /PASS: no finished step ran twice/);
+    assert.equal(existsSync(report.clone), false, "--clean deleted the clone");
   });
 });

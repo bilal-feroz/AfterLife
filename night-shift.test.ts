@@ -9,7 +9,7 @@ import { virtualClock, type LoopClock } from "./chaos/loop.ts";
 import { factDirs, gatherFacts, type NightFacts } from "./crew/clerk/facts.ts";
 import { coroner } from "./crew/clerk/renderers/coroner.ts";
 import { nightLogPaths } from "./crew/log.ts";
-import { NIGHT_CRASH_ENV } from "./crew/night.ts";
+import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV } from "./crew/night.ts";
 import { DEFAULT_NIGHT_AT_MS } from "./crew/night-window.ts";
 import { appendCycleRecord } from "./crew/resurrector/summary.ts";
 import { fileSchedulerStore, runScheduler, type SchedulerConfig, type SchedulerRunners } from "./crew/scheduler.ts";
@@ -197,6 +197,7 @@ describe("night-shift's settings", () => {
       ORDERS_PER_MINUTE: "9",
       [CRASH_POINT_ENV]: "after-charge",
       [NIGHT_CRASH_ENV]: "after-sweep",
+      [NIGHT_HOLD_ENV]: "report",
       NODE_TEST_CONTEXT: "child-v8",
       PAYMENTS_URL: "http://127.0.0.1:1",
     };
@@ -214,7 +215,7 @@ describe("night-shift's settings", () => {
       assert.equal(child.env.SERVICES_BASE_PORT, "4100");
       assert.equal(child.env.SERVICES_DATA_DIR, config.servicesDataDir);
       assert.equal(child.env.ORDERS_PER_MINUTE, "9");
-      for (const dropped of [CRASH_POINT_ENV, NIGHT_CRASH_ENV, "NODE_TEST_CONTEXT"]) {
+      for (const dropped of [CRASH_POINT_ENV, NIGHT_CRASH_ENV, NIGHT_HOLD_ENV, "NODE_TEST_CONTEXT"]) {
         assert.equal(Object.hasOwn(child.env, dropped), false, `${child.name} gets no ${dropped}`);
       }
     }
@@ -904,6 +905,17 @@ describe("every outcome of an outage in the night's log", () => {
     assert.equal(escaped?.details.point, "after-charge");
     const gone = route({ event: "order_escaped", plan_hash: HASH, order_id: "ord_2", status: null, killed: false });
     assert.equal(gone?.message, "the outage missed: order ord_2 is gone, not stuck, after the outage at after-charge (plan 0123456789ab)");
+    const why = route({ event: "order_escaped", plan_hash: HASH, order_id: "ord_13_000003", status: "FAILED", killed: false, reason: "fetch failed" });
+    assert.equal(
+      why?.message,
+      "the outage missed: order ord_13_000003 finished (FAILED) before the kill at after-charge (plan 0123456789ab): fetch failed",
+    );
+    assert.equal(why?.details.reason, "fetch failed", "the worker's reason is kept in the night log");
+    const exitedWhy = route({ event: "crash_point_not_reached", plan_hash: HASH, order_id: "ord_13_000003", exit_code: 0, exit_signal: null, reason: "fetch failed" });
+    assert.equal(
+      exitedWhy?.message,
+      "the outage missed: the legacy worker on order ord_13_000003 exited (exit code 0) before the kill at after-charge (plan 0123456789ab): fetch failed",
+    );
     const failed = route({ event: "outage_failed", outage: 4, plan_hash: OTHER_HASH, point: "after-email", error: "no PENDING order within 300000 ms" });
     assert.equal(failed?.message, "the outage failed at after-email (plan fedcba987654): no PENDING order within 300000 ms");
     assert.equal(failed?.details.error, "no PENDING order within 300000 ms");

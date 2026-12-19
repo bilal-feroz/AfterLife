@@ -10,7 +10,9 @@
 //   4. the generator reads the order again and says what became of it (see
 //      orderOutcome): `order_stuck`, `double_picked` when another legacy worker
 //      picked the same order at the same moment ("picking is not claiming")
-//      and finished or failed it, or `order_escaped`;
+//      and finished or failed it, or `order_escaped`. A worker that ended
+//      before its crash point gives its own reason (workerReason), which
+//      `crash_point_not_reached` and `order_escaped` carry as `reason`;
 //   5. sometimes the payment service also goes into outage mode, or its search
 //      API lags further behind, for a while, and is then put back.
 //
@@ -128,8 +130,11 @@ export type OutageLoopOptions = OutageOptions & {
 /** What became of the order the outage's worker was given. */
 export type OrderOutcome = "order_stuck" | "double_picked" | "order_escaped";
 
-/** The order the outage's worker was given, its status once it settled, and what that means. */
-export type OutageOrder = { id: string; status: OrderStatus | null; outcome: OrderOutcome };
+/**
+ * The order the outage's worker was given, its status once it settled, and
+ * what that means; with the worker's own reason when it ended before the kill.
+ */
+export type OutageOrder = { id: string; status: OrderStatus | null; outcome: OrderOutcome; reason?: string };
 
 export type OutageResult = {
   outage: OutagePlan;
@@ -144,6 +149,9 @@ export type OutageResult = {
 
 /** What one outage did besides its disruption. */
 type KillResult = Omit<OutageResult, "outage" | "planHash">;
+
+/** What the kill of one worker came to: whether it was killed, why the kill failed, and why the worker ended first. */
+type WorkerKill = { killed: boolean; error?: string; reason?: string };
 
 export type OutageConfig = {
   services: ServiceUrls;
@@ -261,6 +269,48 @@ export function orderOutcome(killed: boolean, status: OrderStatus | undefined): 
   return "order_escaped";
 }
 
+/** The first word of a line, after any leading blanks. One quantifier on one class: it never backtracks. */
+const FIRST_WORD = /^\w+/;
+
+/**
+ * Whether a line of stderr starts an error: its first word, after any leading
+ * blanks, is `Error` or a capitalised name ending in `Error`, as in
+ * `Error: ...`, `TypeError: fetch failed` or `RangeError [ERR_X]: ...`.
+ */
+export function isErrorLine(line: string): boolean {
+  const word = FIRST_WORD.exec(line.trimStart())?.[0];
+  if (word === undefined || !word.endsWith("Error")) {
+    return false;
+  }
+  const first = word.charAt(0);
+  return first >= "A" && first <= "Z";
+}
+
+/**
+ * Why a worker ended before its crash point, in its own words: the error of
+ * its last `order_finished` line (such as `fetch failed`), or that it found
+ * its order taken and left it alone (`order_skipped`). Without an outcome
+ * line, the first error line of its stderr. Undefined when it gives no reason,
+ * as when it finished the order DONE.
+ */
+export function workerReason(kill: Pick<CrashPointKill, "outcome" | "stderr">): string | undefined {
+  const { outcome } = kill;
+  if (outcome?.error !== undefined) {
+    return outcome.error;
+  }
+  if (outcome?.event === "order_skipped") {
+    return `the worker found the order ${outcome.status ?? "gone"}, not PENDING, and left it alone`;
+  }
+  if (outcome !== undefined) {
+    return undefined;
+  }
+  return kill.stderr.split("\n").find(isErrorLine)?.trim();
+}
+
+function withReason<T extends object>(fields: T, reason: string | undefined): T & { reason?: string } {
+  return reason === undefined ? fields : { ...fields, reason };
+}
+
 /** The oldest PENDING order, the one a legacy worker would pick next. */
 function oldestPending(db: DatabaseSync): Order | undefined {
   return listOrdersByStatus(db, "PENDING")[0];
@@ -299,8 +349,12 @@ async function settledStatus(db: DatabaseSync, orderId: string, ctx: OutageConte
   return status;
 }
 
-/** Start the worker on `orderId` under the outage's plan and kill it at the crash point. Never throws: a failure is logged and returned. */
-async function killWorkerOn(outage: OutagePlan, ids: LogEntry, orderId: string, ctx: OutageContext): Promise<KillResult> {
+/**
+ * Start the worker on `orderId` under the outage's plan and kill it at the
+ * crash point. A worker that ended first gives its reason. Never throws: a
+ * failure is logged and returned.
+ */
+async function killWorkerOn(outage: OutagePlan, ids: LogEntry, orderId: string, ctx: OutageContext): Promise<WorkerKill> {
   try {
     const crash = await ctx.crash({
       command: victimCommand(ctx.services, ctx.dbPath, ctx.tagCharges, orderId),
@@ -308,10 +362,15 @@ async function killWorkerOn(outage: OutagePlan, ids: LogEntry, orderId: string, 
       services: ctx.services,
       timeoutMs: ctx.reachTimeoutMs,
     });
-    const event = crash.killed ? "worker_killed" : "crash_point_not_reached";
     const exit = { pid: crash.pid, exit_code: crash.exit.code, exit_signal: crash.exit.signal };
-    ctx.log(entry(event, { ...ids, order_id: orderId, point: outage.crash.point, ...exit }));
-    return { killed: crash.killed };
+    const fields = { ...ids, order_id: orderId, point: outage.crash.point, ...exit };
+    if (crash.killed) {
+      ctx.log(entry("worker_killed", fields));
+      return { killed: true };
+    }
+    const reason = workerReason(crash);
+    ctx.log(entry("crash_point_not_reached", withReason(fields, reason)));
+    return withReason({ killed: false }, reason);
   } catch (error) {
     const message = errorMessage(error);
     ctx.log(entry("outage_failed", { ...ids, order_id: orderId, point: outage.crash.point, error: message }));
@@ -337,10 +396,11 @@ async function killOnOldestPending(outage: OutagePlan, hash: string, db: Databas
   ctx.log(
     entry("outage_started", { ...ids, plan: outage.crash, disruption: outage.disruption, order_id: chosen.id }),
   );
-  const kill = await killWorkerOn(outage, ids, chosen.id, ctx);
+  const { reason, ...kill } = await killWorkerOn(outage, ids, chosen.id, ctx);
   const settled = await settledStatus(db, chosen.id, ctx);
-  const order: OutageOrder = { id: chosen.id, status: settled ?? null, outcome: orderOutcome(kill.killed, settled) };
-  ctx.log(entry(order.outcome, { ...ids, order_id: order.id, status: order.status, killed: kill.killed }));
+  const outcome = orderOutcome(kill.killed, settled);
+  const order: OutageOrder = withReason({ id: chosen.id, status: settled ?? null, outcome }, outcome === "order_escaped" ? reason : undefined);
+  ctx.log(entry(order.outcome, withReason({ ...ids, order_id: order.id, status: order.status, killed: kill.killed }, order.reason)));
   return { ...kill, order };
 }
 

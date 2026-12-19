@@ -61,7 +61,7 @@ import { NIGHT_SHIFT_ROLE } from "./crew/agents.ts";
 import { afterlifeTimeZone } from "./crew/clerk/time.ts";
 import { modeOf, type NightMode } from "./crew/keyless.ts";
 import { nightLog, nightLogPaths, RUNS_DIR } from "./crew/log.ts";
-import { NIGHT_CRASH_ENV } from "./crew/night.ts";
+import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV } from "./crew/night.ts";
 import { nightAtMsFromEnv, requireNightOfTime } from "./crew/night-window.ts";
 import { execCommand, type Exec } from "./crew/surgeon/exec.ts";
 import { errorMessage, HOST, isRecord, logLine, loopbackUrl, type LogEntry, type Logger } from "./services/kit/http.ts";
@@ -120,10 +120,10 @@ export type ChaosEvent = (typeof CHAOS_EVENTS)[number];
 
 /**
  * Variables no child gets: a crash plan would pause the night's own workers or
- * hold the crew after a step, and a child that inherits the test runner's
- * context talks to the runner instead of running.
+ * hold the crew after a step or inside one, and a child that inherits the test
+ * runner's context talks to the runner instead of running.
  */
-export const DROPPED_CHILD_ENV: readonly string[] = ["NODE_TEST_CONTEXT", CRASH_POINT_ENV, NIGHT_CRASH_ENV];
+export const DROPPED_CHILD_ENV: readonly string[] = ["NODE_TEST_CONTEXT", CRASH_POINT_ENV, NIGHT_CRASH_ENV, NIGHT_HOLD_ENV];
 
 export type RestartPolicy = {
   /** The wait before a restart after a healthy run. */
@@ -459,12 +459,18 @@ function workerExitOf(entry: LogEntry): string {
   return exitText({ code, signal });
 }
 
+/** `: fetch failed`: the worker's own reason for ending before the kill, when its line carries one. */
+function becauseOf(entry: LogEntry): string {
+  const reason = textOf(entry.reason);
+  return reason === undefined ? "" : `: ${reason}`;
+}
+
 function escapedMessage({ entry, order, point, plan }: ChaosFacts): string {
   const status = textOf(entry.status);
   if (status === "DONE" || status === "FAILED") {
-    return `the outage missed: order ${order} finished (${status}) before the kill at ${point} (${plan})`;
+    return `the outage missed: order ${order} finished (${status}) before the kill at ${point} (${plan})${becauseOf(entry)}`;
   }
-  return `the outage missed: order ${order} is ${status ?? "gone"}, not stuck, after the outage at ${point} (${plan})`;
+  return `the outage missed: order ${order} is ${status ?? "gone"}, not stuck, after the outage at ${point} (${plan})${becauseOf(entry)}`;
 }
 
 function restoreFailedMessage(entry: LogEntry, plan: string): string {
@@ -481,7 +487,7 @@ const CHAOS_MESSAGES: Readonly<Record<ChaosEvent, (facts: ChaosFacts) => string>
   double_picked: ({ entry, order, plan }) =>
     `order ${order} was picked by two legacy workers at once; the other one ended it ${textOf(entry.status) ?? "(status unknown)"} (${plan})`,
   crash_point_not_reached: ({ entry, order, point, plan }) =>
-    `the outage missed: the legacy worker on order ${order} exited (${workerExitOf(entry)}) before the kill at ${point} (${plan})`,
+    `the outage missed: the legacy worker on order ${order} exited (${workerExitOf(entry)}) before the kill at ${point} (${plan})${becauseOf(entry)}`,
   order_escaped: escapedMessage,
   outage_failed: ({ entry, order, point, plan }) =>
     `the outage${entry.order_id === undefined ? "" : ` on order ${order}`} failed at ${point} (${plan}): ${errorOf(entry)}`,

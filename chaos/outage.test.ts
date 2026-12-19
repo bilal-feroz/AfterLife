@@ -25,6 +25,7 @@ import {
   DEFAULT_REACH_TIMEOUT_MS,
   DEFAULT_SETTLE_MS,
   disruptionRequest,
+  isErrorLine,
   jitteredWait,
   ORDER_POLL_MS,
   orderOutcome,
@@ -37,6 +38,7 @@ import {
   runOutages,
   runOutagesFromEnv,
   victimCommand,
+  workerReason,
   type Disruption,
   type OutageOptions,
   type OutagePlan,
@@ -294,6 +296,62 @@ describe("victimCommand and disruptionRequest", () => {
 });
 
 describe("orderOutcome", () => {
+  it("takes a worker's reason from its last outcome line, else from the first error line of its stderr", () => {
+    const base = { stderr: "" };
+    assert.equal(workerReason({ ...base, outcome: { event: "order_finished", status: "FAILED", error: "fetch failed" } }), "fetch failed");
+    assert.equal(workerReason({ ...base, outcome: { event: "order_finished", status: "DONE" } }), undefined, "a worker that finished gives no reason");
+    assert.equal(
+      workerReason({ ...base, outcome: { event: "order_skipped", status: "PROCESSING" } }),
+      "the worker found the order PROCESSING, not PENDING, and left it alone",
+    );
+    assert.equal(workerReason({ ...base, outcome: { event: "order_skipped", status: null } }), "the worker found the order gone, not PENDING, and left it alone");
+    const stderr = [
+      "(node:1) ExperimentalWarning: Type Stripping is an experimental feature",
+      "TypeError: fetch failed",
+      "    at node:internal/deps/undici:13510:13",
+    ].join("\n");
+    assert.equal(workerReason({ stderr }), "TypeError: fetch failed");
+    assert.equal(workerReason({ stderr: "(node:1) ExperimentalWarning: something\n" }), undefined);
+    assert.equal(workerReason(base), undefined);
+    const windows = ["file:///C:/afterlife/shop/worker.ts:42\r", "\r", "  RangeError [ERR_OUT_OF_RANGE]: the value is out of range\r", "Node.js v22.18.0\r"].join("\n");
+    assert.equal(workerReason({ stderr: windows }), "RangeError [ERR_OUT_OF_RANGE]: the value is out of range", "CRLF lines and indentation are trimmed");
+    assert.equal(workerReason({ stderr: "Error: first\nTypeError: second\n" }), "Error: first", "the first error line wins");
+  });
+
+  it("knows an error line by its first word: Error, or a capitalised name ending in Error", () => {
+    for (const line of [
+      "Error: listen EACCES",
+      "TypeError: fetch failed",
+      "RangeError [ERR_OUT_OF_RANGE]: the value is out of range",
+      "    AggregateError [ECONNREFUSED]:",
+      "\tMyError2Error: nested",
+      "Error",
+    ]) {
+      assert.equal(isErrorLine(line), true, line);
+    }
+    for (const line of [
+      "",
+      "   ",
+      "error: lower case",
+      "typeError: lower case",
+      "ErrorHandler started",
+      "Errors: 3",
+      "Warning: something",
+      "(node:1) ExperimentalWarning: something",
+      "    at Server.setupListenHandle (node:net:1904:21)",
+      "_Error: not a name",
+      "[Error] in brackets",
+    ]) {
+      assert.equal(isErrorLine(line), false, line);
+    }
+  });
+
+  it("reads a long or blank-heavy stderr without a stall, and finds no error where there is none", () => {
+    const long = `${"A".repeat(200_000)}\n${" \n".repeat(50_000)}${"\t".repeat(100_000)}x\n`;
+    assert.equal(workerReason({ stderr: long }), undefined);
+    assert.equal(workerReason({ stderr: `${long}TypeError: at last\n` }), "TypeError: at last");
+  });
+
   it("calls a PROCESSING order stuck, a killed worker's finished or failed order double picked, and anything else escaped", () => {
     assert.equal(orderOutcome(true, "PROCESSING"), "order_stuck");
     assert.equal(orderOutcome(false, "PROCESSING"), "order_stuck");
@@ -487,6 +545,34 @@ describe("causeOutage", () => {
       order_id: orderId,
       status: "DONE",
       killed: false,
+    });
+  });
+
+  it("carries the worker's own reason for ending before the kill to crash_point_not_reached and order_escaped", async () => {
+    const outage = outageWith({ kind: "none" }, "after-shipment");
+    const failed: CrashPointKill = {
+      killed: false,
+      exit: { code: 0, signal: null },
+      pid: 7,
+      stderr: "",
+      outcome: { event: "order_finished", status: "FAILED", error: "fetch failed" },
+    };
+    const crash = fakeCrash(failed, (id) => setStatus(fixture.db, id, "FAILED"));
+
+    const result = await causeOutage(outage, options(crash, virtualClock()));
+
+    assert.deepEqual(result.order, { id: orderId, status: "FAILED", outcome: "order_escaped", reason: "fetch failed" });
+    assert.deepEqual(events(logs), ["outage_started", "crash_point_not_reached", "order_escaped"]);
+    assert.equal(logs[1]?.reason, "fetch failed");
+    assert.deepEqual(logs[2], {
+      service: OUTAGE_NAME,
+      event: "order_escaped",
+      outage: 3,
+      plan_hash: planHash(outage.crash),
+      order_id: orderId,
+      status: "FAILED",
+      killed: false,
+      reason: "fetch failed",
     });
   });
 
