@@ -16,7 +16,9 @@ import {
   startAllFromEnv,
   startAllServices,
   STARTERS,
+  starterOptions,
   type ServiceStarter,
+  type StarterOptions,
 } from "./start-all.ts";
 
 type Json = Record<string, unknown>;
@@ -35,6 +37,27 @@ describe("start-all settings", () => {
       basePort: 5000,
       dataDir: "/d",
     });
+  });
+
+  it("reads the warehouse's deliveries, off unless INVENTORY_RESTOCK_BELOW is set, and refuses a bad value", () => {
+    assert.deepEqual(startAllConfigFromEnv({ INVENTORY_RESTOCK_BELOW: "100" }), {
+      basePort: DEFAULT_BASE_PORT,
+      dataDir: DEFAULT_DATA_DIR,
+      restock: { below: 100, units: 1000 },
+    });
+    assert.equal(Object.hasOwn(startAllConfigFromEnv({ INVENTORY_DELIVERY_UNITS: "50" }), "restock"), false);
+    assert.throws(() => startAllConfigFromEnv({ INVENTORY_RESTOCK_BELOW: "0" }), /INVENTORY_RESTOCK_BELOW must be a positive integer, got 0/);
+    assert.throws(() => startAllConfigFromEnv({ INVENTORY_DELIVERY_UNITS: "many" }), /INVENTORY_DELIVERY_UNITS must be a positive integer, got many/);
+  });
+
+  it("gives the deliveries to the inventory service only", () => {
+    const options = { port: 4101, dbPath: "inventory.db" };
+    const restock = { below: 100, units: 1000 };
+    assert.deepEqual(starterOptions("inventory", options, restock), { ...options, restock });
+    assert.deepEqual(starterOptions("inventory", options, undefined), options);
+    for (const name of SERVICE_NAMES.filter((service) => service !== "inventory")) {
+      assert.deepEqual(starterOptions(name, options, restock), options, name);
+    }
   });
 
   it("puts services on consecutive ports, or on free ports from 0", () => {
@@ -121,6 +144,26 @@ describe("startAllServices", () => {
     assert.deepEqual(ports, [4200, 4201, 4202, 4203]);
     assert.equal(services.urls.mail, "http://127.0.0.1:4203");
     await services.close();
+  });
+
+  it("starts the inventory service with the deliveries it is given, and with none when it is given none", async () => {
+    const seen: Record<string, StarterOptions> = {};
+    const recording =
+      (name: string): ServiceStarter =>
+      async (options) => {
+        seen[name] = options;
+        return { url: `http://127.0.0.1:${options.port}`, close: async () => {} } satisfies RunningService;
+      };
+    const starters = { payments: recording("payments"), inventory: recording("inventory"), shipping: recording("shipping"), mail: recording("mail") };
+    const restock = { below: 100, units: 1000 };
+    await (await startAllServices({ basePort: 4200, dataDir: dir, restock }, () => {}, starters)).close();
+    assert.deepEqual(seen.inventory?.restock, restock);
+    assert.deepEqual(
+      [seen.payments, seen.shipping, seen.mail].map((options) => options?.restock),
+      [undefined, undefined, undefined],
+    );
+    await (await startAllServices({ basePort: 4200, dataDir: dir }, () => {}, starters)).close();
+    assert.equal(Object.hasOwn(seen.inventory ?? {}, "restock"), false, "the crash matrix and the fixture start it with no deliveries");
   });
 
   it("refuses a base port that puts a service on a port fetch refuses to connect to, before anything starts", async () => {
