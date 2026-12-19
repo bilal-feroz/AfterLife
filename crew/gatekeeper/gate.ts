@@ -2,16 +2,22 @@
 //
 // Each round of `gate({ night, pr, sessionId, job })`:
 // 1. makes sure the branch is pushed, and waits for SonarQube to analyse its head commit,
-// 2. reads the quality gate and the new issues, and re-runs the crash matrix for the job on the branch,
-// 3. if the gate is OK, the matrix is green and no new issue blocks (see `blocking.ts`: the
-//    Gatekeeper is stricter than the gate, and a new MAJOR issue blocks even when the gate
-//    passes): squash-merges the pull request with a note listing the new issues that don't
-//    block, or, with `AFTERLIFE_MERGE=human`, leaves that note as a comment and labels it
-//    `ready-for-human`,
+// 2. reads the quality gate and the new issues, re-runs the crash matrix for the job on the
+//    branch, and waits for every CI check on the head commit to finish (see `ci.ts`),
+// 3. if every check passed, the gate is OK, the matrix is green and no new issue blocks (see
+//    `blocking.ts`: the Gatekeeper is stricter than the gate, and a new MAJOR issue blocks
+//    even when the gate passes): squash-merges the pull request at that head commit with a
+//    note listing the new issues that don't block, or, with `AFTERLIFE_MERGE=human`, leaves
+//    that note as a comment and labels it `ready-for-human`,
 // 4. if not: writes a fix prompt from the findings, sends it to the same Tirion session the
 //    Surgeon opened, through the Surgeon's profile (`--session-id <name> --resume-existing`),
 //    commits and pushes what Tirion changed, and goes round again,
 // 5. after the third red round, stops and reports the pull request as needing a human.
+//
+// A check that failed, was cancelled or timed out, or was still running when the wait ran
+// out, makes the round red like a failing quality gate condition, and the fix prompt lists
+// it with the failing test lines of its log. `checkPullRequest` judges a pull request once,
+// as a first round would, and writes the fix prompt without sending it (crew/gatekeeper/check-pr.ts).
 //
 // Every round is saved under `.afterlife/gate/<night>-<pr>.json` after each step, so a crew
 // restarted mid-round continues at that round with what it already found. Effects run at
@@ -21,7 +27,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { execCommand, type Exec } from "../surgeon/exec.ts";
+import { execCommand, mustSucceed, type Exec } from "../surgeon/exec.ts";
 import {
   commitAll,
   CREW_STATE_DIR,
@@ -42,6 +48,7 @@ import {
   type TirionResult,
 } from "../surgeon/tirion.ts";
 import { blockingIssues } from "./blocking.ts";
+import { ciWaitSettings, ghCi, testFilesOf, waitForChecks, type CiReport, type CiTarget, type GateCi } from "./ci.ts";
 import { plural, renderFixPrompt, type RuleNote } from "./fix-prompt.ts";
 import { ghGate, hasLabel, READY_LABEL, type GateGitHub, type PullRequestView } from "./github.ts";
 import { hasNote, noteComment, renderPassNote, type PassNoteInput } from "./note.ts";
@@ -55,12 +62,12 @@ import {
   type SonarClient,
   type SonarIssue,
 } from "./sonar.ts";
-import { errorText, waitForAnalysis, waitSettings, type AnalysisWait, type WaitSettings } from "./wait.ts";
+import { errorText, sameCommit, waitForAnalysis, waitSettings, type AnalysisWait, type WaitSettings } from "./wait.ts";
 
 /** Rounds before the Gatekeeper hands the pull request to a human. */
 export const MAX_ROUNDS = 3;
-/** Why a green round merges. */
-export const PASSED_REASON = "quality gate OK, crash matrix green and no blocking new issues";
+/** What a round that judged no CI says about it, as in a record written before the Gatekeeper read CI. */
+export const CI_NOT_READ = "CI not read";
 /** The commit trailer that marks a round's fix commit. */
 export const ROUND_TRAILER = "Gatekeeper-Round";
 /** The measures kept with each round, for the Morning Report. */
@@ -106,9 +113,11 @@ export type GateOptions = {
   env?: Env;
   exec?: Exec;
   github?: GateGitHub;
+  /** CI on the pull request's head commit. Default: GitHub, through the GitHub CLI. */
+  ci?: GateCi;
   sonar?: SonarClient;
   log?: Logger;
-  /** For the wait between SonarQube polls. */
+  /** For the wait between SonarQube polls, and between looks at CI. */
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 };
@@ -125,6 +134,8 @@ export type RoundFindings = {
   rules: Record<string, RuleNote>;
   redCells: MatrixRow[];
   measures: Record<string, string>;
+  /** What CI said about the head commit. Absent when SonarQube gave no gate, and in records written before the Gatekeeper read CI. */
+  ci?: CiReport;
 };
 
 export type RoundFix = {
@@ -162,7 +173,16 @@ export type GateRecord = {
   outcome?: GateOutcome;
 };
 
-export type GateResult = GateOutcome & { pr: number; branch: string; rounds: number; record: string };
+export type GateResult = GateOutcome & {
+  pr: number;
+  branch: string;
+  rounds: number;
+  record: string;
+  /** Each checked round in words, in order: `red in round 1: CI failed (test: 1 failing test), quality gate OK, ...`. */
+  verdicts: string[];
+  /** What CI said about the last checked round's head commit; null when it was not read. */
+  ci: string | null;
+};
 
 type GateContext = {
   night: string;
@@ -176,6 +196,8 @@ type GateContext = {
   env: Env;
   exec: Exec;
   github: GateGitHub;
+  ci: GateCi;
+  ciSettings: WaitSettings;
   sonar: SonarClient;
   projectKey: string;
   runMatrix: RunMatrix;
@@ -223,16 +245,56 @@ export function mergeModeOf(env: Env): MergeMode {
   return value;
 }
 
-/** Green only when the gate is OK, no crash-matrix cell is red and no new issue blocks. */
+/** Green only when every CI check passed, the gate is OK, no crash-matrix cell is red and no new issue blocks. */
 export function verdictOf(findings: RoundFindings): Verdict {
   if (findings.qualityGate.status === "NONE") {
     return "no-verdict";
   }
   const green =
+    findings.ci?.status === "passed" &&
     findings.qualityGate.status === "OK" &&
     findings.redCells.length === 0 &&
     blockingIssues(findings.issues).length === 0;
   return green ? "green" : "red";
+}
+
+/** What a round found, in one line: `CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues`. */
+export function findingsSummary(findings: RoundFindings): string {
+  const failing = failingConditions(findings.qualityGate).length;
+  const conditions = failing === 0 ? "" : ` (${plural(failing, "failing condition", "failing conditions")})`;
+  const red = findings.redCells.length;
+  const matrix = red === 0 ? "crash matrix green" : `crash matrix red (${plural(red, "red cell", "red cells")})`;
+  const blocking = blockingIssues(findings.issues).length;
+  const issues = blocking === 0 ? "no blocking new issues" : plural(blocking, "blocking new issue", "blocking new issues");
+  const ci = findings.ci?.summary ?? CI_NOT_READ;
+  return [ci, `quality gate ${findings.qualityGate.status}${conditions}`, matrix, issues].join(", ");
+}
+
+/** A verdict in words: `green`, `red`, `no verdict`, or `not checked` before the round was. */
+export function verdictWords(verdict: Verdict | undefined): string {
+  if (verdict === "no-verdict") {
+    return "no verdict";
+  }
+  return verdict ?? "not checked";
+}
+
+function noVerdictReason(round: Pick<GateRound, "analysis">): string {
+  const analysis = round.analysis;
+  if (analysis?.status === "NONE") {
+    return analysis.reason;
+  }
+  return "SonarQube reported no quality gate status for the pull request";
+}
+
+/** What a round found, or why SonarQube gave it no gate. */
+function roundText(round: GateRound): string {
+  const findings = round.findings;
+  return findings === undefined || findings.qualityGate.status === "NONE" ? noVerdictReason(round) : findingsSummary(findings);
+}
+
+/** One round in words: `red in round 1: CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues`. */
+export function roundVerdict(round: GateRound): string {
+  return `${verdictWords(round.verdict)} in round ${round.round}: ${roundText(round)}`;
 }
 
 /** The trailer value of one round's fix commit. */
@@ -263,13 +325,7 @@ export function fixCommitMessage(fix: {
 
 /** What was still red when the rounds ran out. */
 export function stillRedReason(findings: RoundFindings, rounds: number): string {
-  const parts = [
-    `quality gate ${findings.qualityGate.status}`,
-    plural(failingConditions(findings.qualityGate).length, "failing condition", "failing conditions"),
-    plural(blockingIssues(findings.issues).length, "blocking new issue", "blocking new issues"),
-    plural(findings.redCells.length, "red crash-matrix cell", "red crash-matrix cells"),
-  ];
-  return `still red after ${rounds} rounds: ${parts.join(", ")}`;
+  return `still red after ${rounds} rounds: ${findingsSummary(findings)}`;
 }
 
 function readRecord(path: string): GateRecord | undefined {
@@ -332,6 +388,8 @@ function gateContext(input: GateInput, options: GateOptions): GateContext {
     env,
     exec,
     github: options.github ?? ghGate({ cwd: repo, bin: nonEmpty(env.GH_BIN), exec }),
+    ci: options.ci ?? ghCi({ cwd: repo, bin: nonEmpty(env.GH_BIN), exec }),
+    ciSettings: ciWaitSettings(env),
     sonar: options.sonar ?? createSonarClient(config),
     projectKey: config.projectKey,
     runMatrix: options.runMatrix,
@@ -387,7 +445,11 @@ function openRound(ctx: GateContext, record: GateRecord): GateRound {
 }
 
 function isChecked(round: GateRound): round is CheckedRound {
-  return round.verdict !== undefined && round.headSha !== undefined;
+  if (round.verdict === undefined || round.headSha === undefined) {
+    return false;
+  }
+  // A green verdict recorded before the Gatekeeper read CI is judged again: nothing merges with CI unread.
+  return round.verdict !== "green" || round.findings?.ci?.status === "passed";
 }
 
 async function readMeasures(ctx: GateContext): Promise<Record<string, string>> {
@@ -419,18 +481,35 @@ async function readRules(ctx: GateContext, issues: readonly SonarIssue[]): Promi
   return Object.fromEntries(entries);
 }
 
-async function readFindings(ctx: GateContext): Promise<RoundFindings> {
+function ciTarget(ctx: GateContext, headSha: string): CiTarget {
+  return { pr: ctx.pr, headSha, worktree: ctx.surgery.worktree, testFiles: testFilesOf(ctx.job.files) };
+}
+
+/** Wait for every check on the head commit to finish, then read what each said. */
+function readCi(ctx: GateContext, headSha: string): Promise<CiReport> {
+  return waitForChecks(ciTarget(ctx, headSha), {
+    ci: ctx.ci,
+    settings: ctx.ciSettings,
+    sleep: ctx.sleep,
+    now: ctx.now,
+    log: ctx.log,
+  });
+}
+
+async function readFindings(ctx: GateContext, headSha: string): Promise<RoundFindings> {
   const target = { pullRequest: ctx.pr };
   const qualityGate = await ctx.sonar.qualityGate(target);
   if (qualityGate.status === "NONE") {
-    // No gate means no verdict: a human looks, so the costly matrix re-run is skipped.
+    // No gate means no verdict: a human looks, so the costly matrix re-run and the wait for CI are skipped.
     return { qualityGate, issues: [], rules: {}, redCells: [], measures: {} };
   }
   const issues = await ctx.sonar.newIssues(target);
   const measures = await readMeasures(ctx);
   const rows = await ctx.runMatrix(ctx.job, ctx.surgery.branch, ctx.surgery.worktree);
   const redCells = rows.filter((row) => !row.ok);
-  const findings: RoundFindings = { qualityGate, issues, rules: {}, redCells, measures };
+  // Read last: CI runs on GitHub while the matrix re-runs here.
+  const ci = await readCi(ctx, headSha);
+  const findings: RoundFindings = { qualityGate, issues, rules: {}, redCells, measures, ci };
   if (verdictOf(findings) === "red") {
     findings.rules = await readRules(ctx, issues);
   }
@@ -450,7 +529,7 @@ async function checkRound(ctx: GateContext, record: GateRecord, round: GateRound
   });
   round.analysis = analysis;
   if (analysis.status === "ANALYSED") {
-    round.findings = await readFindings(ctx);
+    round.findings = await readFindings(ctx, sha);
   }
   const verdict: Verdict = round.findings === undefined ? "no-verdict" : verdictOf(round.findings);
   const checked: CheckedRound = Object.assign(round, { headSha: sha, verdict });
@@ -459,6 +538,8 @@ async function checkRound(ctx: GateContext, record: GateRecord, round: GateRound
     round: round.round,
     headSha: sha,
     verdict,
+    summary: roundVerdict(checked),
+    ci: round.findings?.ci?.status ?? "not-read",
     qualityGate: round.findings?.qualityGate.status ?? "NONE",
     issues: round.findings?.issues.length ?? 0,
     redCells: round.findings?.redCells.length ?? 0,
@@ -466,7 +547,12 @@ async function checkRound(ctx: GateContext, record: GateRecord, round: GateRound
   return checked;
 }
 
-async function land(ctx: GateContext, round: CheckedRound): Promise<GateOutcome> {
+/**
+ * Merge a green round at its head commit, or label it for a person. Only a
+ * round whose every CI check passed is green, so nothing merges past a red check;
+ * `--match-head-commit` keeps a commit pushed since from merging unchecked.
+ */
+async function land(ctx: GateContext, round: CheckedRound, findings: RoundFindings): Promise<GateOutcome> {
   const view = await ctx.github.view(ctx.pr);
   if (view.state === "MERGED") {
     return { status: "merged", round: round.round, reason: "the pull request was already merged" };
@@ -474,7 +560,14 @@ async function land(ctx: GateContext, round: CheckedRound): Promise<GateOutcome>
   if (view.state === "CLOSED") {
     return { status: "needs-human", round: round.round, reason: "the pull request was closed without merging" };
   }
-  const note: PassNoteInput = { pr: ctx.pr, round: round.round, headSha: round.headSha, issues: round.findings?.issues ?? [] };
+  const passed = findingsSummary(findings);
+  const note: PassNoteInput = {
+    pr: ctx.pr,
+    round: round.round,
+    headSha: round.headSha,
+    ci: findings.ci?.summary ?? CI_NOT_READ,
+    issues: findings.issues,
+  };
   if (ctx.mergeMode === "human") {
     await ensureNoted(ctx, view, note);
     if (!hasLabel(view.labels, READY_LABEL)) {
@@ -484,13 +577,13 @@ async function land(ctx: GateContext, round: CheckedRound): Promise<GateOutcome>
     return {
       status: "ready-for-human",
       round: round.round,
-      reason: `${PASSED_REASON}; AFTERLIFE_MERGE=human leaves the merge to a person (label ${READY_LABEL})`,
+      reason: `${passed}; AFTERLIFE_MERGE=human leaves the merge to a person (label ${READY_LABEL})`,
     };
   }
   // The note on the issues that don't block becomes the squash commit's body.
   await ctx.github.merge(ctx.pr, round.headSha, renderPassNote(note));
   ctx.log("merged", { round: round.round, headSha: round.headSha, nonBlockingIssues: note.issues.length });
-  return { status: "merged", round: round.round, reason: PASSED_REASON };
+  return { status: "merged", round: round.round, reason: passed };
 }
 
 /** Comment the note on the pull request, unless a comment for this commit is already there. */
@@ -518,6 +611,7 @@ function fixPrompt(ctx: GateContext, round: CheckedRound, findings: RoundFinding
     issues: findings.issues,
     rules: findings.rules,
     redCells: findings.redCells,
+    ci: findings.ci,
     canRunCommands: ctx.canRunCommands,
     matrixCommand: matrixCommandFor(ctx.job),
   });
@@ -595,26 +689,19 @@ async function fixRound(ctx: GateContext, record: GateRecord, round: CheckedRoun
   ctx.log(pushed.pushed ? "fix-pushed" : "fix-push-reused", { round: round.round, commit: pushed.sha });
 }
 
-function noVerdictReason(round: CheckedRound): string {
-  const analysis = round.analysis;
-  if (analysis?.status === "NONE") {
-    return analysis.reason;
-  }
-  return "SonarQube reported no quality gate status for the pull request";
-}
-
 /** Merge, stop, or fix and go round again (`undefined`). */
 async function decide(ctx: GateContext, record: GateRecord, round: CheckedRound): Promise<GateOutcome | undefined> {
-  if (round.verdict === "green") {
-    return land(ctx, round);
-  }
-  if (round.verdict === "no-verdict" || round.findings === undefined) {
+  const findings = round.findings;
+  if (round.verdict === "no-verdict" || findings === undefined) {
     return { status: "needs-human", round: round.round, reason: noVerdictReason(round) };
   }
-  if (round.round >= MAX_ROUNDS) {
-    return { status: "needs-human", round: round.round, reason: stillRedReason(round.findings, round.round) };
+  if (round.verdict === "green") {
+    return land(ctx, round, findings);
   }
-  await fixRound(ctx, record, round, round.findings);
+  if (round.round >= MAX_ROUNDS) {
+    return { status: "needs-human", round: round.round, reason: stillRedReason(findings, round.round) };
+  }
+  await fixRound(ctx, record, round, findings);
   return undefined;
 }
 
@@ -636,7 +723,16 @@ async function playUntilDone(ctx: GateContext, record: GateRecord): Promise<Gate
 }
 
 function resultOf(ctx: GateContext, record: GateRecord, outcome: GateOutcome): GateResult {
-  return { ...outcome, pr: ctx.pr, branch: ctx.surgery.branch, rounds: record.rounds.length, record: ctx.recordPath };
+  const checked = record.rounds.filter((round) => round.verdict !== undefined);
+  return {
+    ...outcome,
+    pr: ctx.pr,
+    branch: ctx.surgery.branch,
+    rounds: record.rounds.length,
+    record: ctx.recordPath,
+    verdicts: checked.map(roundVerdict),
+    ci: checked.at(-1)?.findings?.ci?.summary ?? null,
+  };
 }
 
 /** Judge one pull request: merge it when SonarQube and the crash matrix pass it, else have Tirion fix it, up to three rounds. */
@@ -655,4 +751,97 @@ export async function gate(input: GateInput, options: GateOptions): Promise<Gate
   saveRecord(ctx, record);
   ctx.log("gate-finished", { ...outcome });
   return resultOf(ctx, record, outcome);
+}
+
+// ---------------------------------------------------------------------------
+// Checking an existing pull request
+
+/** What `checkPullRequest` found: the verdict a first round would reach, and the fix prompt it would send. */
+export type PullRequestCheck = {
+  pr: number;
+  branch: string;
+  headSha: string;
+  verdict: Verdict;
+  /** `pull request #9 red: CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues`. */
+  summary: string;
+  analysis: AnalysisWait;
+  /** Null when SonarQube gave no analysis of the head commit. */
+  findings: RoundFindings | null;
+  /** The fix prompt the Gatekeeper would send Tirion, written when the verdict is red; null otherwise. */
+  promptFile: string | null;
+};
+
+/** Where a check writes the fix prompt it would send. */
+export function checkPromptPath(worktree: string, pr: number): string {
+  return join(worktree, CREW_STATE_DIR, `gate-${pr}-check.md`);
+}
+
+function git(ctx: GateContext, cwd: string, args: readonly string[]): Promise<string> {
+  return mustSucceed(ctx.exec, "git", args, { cwd });
+}
+
+/** Fetch the pull request's branch when this repository does not have it, so the worktree is not made from the base. */
+async function ensureLocalBranch(ctx: GateContext): Promise<void> {
+  const ref = `refs/heads/${ctx.surgery.branch}`;
+  const known = await ctx.exec("git", ["rev-parse", "--verify", "--quiet", ref], { cwd: ctx.repo });
+  if (known.code === 0) {
+    return;
+  }
+  await git(ctx, ctx.repo, ["fetch", "--quiet", ctx.remote, `${ref}:${ref}`]);
+  ctx.log("branch-fetched", { branch: ctx.surgery.branch, remote: ctx.remote });
+}
+
+/** Refuse to judge a worktree that is not at the pull request's head: the matrix would re-run other code. */
+async function ensureAtPullRequestHead(ctx: GateContext, headSha: string): Promise<void> {
+  const look = await ctx.ci.look(ciTarget(ctx, headSha));
+  if (look.headSha !== null && !sameCommit(look.headSha, headSha)) {
+    throw new Error(
+      `the worktree ${ctx.surgery.worktree} is at ${headSha}, but pull request #${ctx.pr}'s head is ${look.headSha}: ` +
+        `bring ${ctx.surgery.branch} to that commit first (git -C ${ctx.surgery.worktree} pull --ff-only ${ctx.remote} ${ctx.surgery.branch})`,
+    );
+  }
+}
+
+/**
+ * Judge a pull request once, as the Gatekeeper's first round would: wait for
+ * SonarQube's analysis of the head commit, read the gate and the new issues,
+ * re-run the crash matrix on the branch and wait for CI. When the verdict is
+ * red, write the fix prompt it would send. It only reads GitHub and SonarQube:
+ * it sends nothing to Tirion, and it does not push, merge, label or comment,
+ * nor write the pull request's gate record.
+ */
+export async function checkPullRequest(input: GateInput, options: GateOptions): Promise<PullRequestCheck> {
+  validate(input);
+  const ctx = gateContext(input, options);
+  await ensureLocalBranch(ctx);
+  await prepareWorktree(ctx);
+  const headSha = (await git(ctx, ctx.surgery.worktree, ["rev-parse", "HEAD"])).trim();
+  await ensureAtPullRequestHead(ctx, headSha);
+  const analysis = await waitForAnalysis(ctx.pr, headSha, {
+    sonar: ctx.sonar,
+    settings: ctx.waitSettings,
+    sleep: ctx.sleep,
+    now: ctx.now,
+    log: ctx.log,
+  });
+  const findings = analysis.status === "ANALYSED" ? await readFindings(ctx, headSha) : undefined;
+  const verdict: Verdict = findings === undefined ? "no-verdict" : verdictOf(findings);
+  const round: CheckedRound = { round: 1, headSha, analysis, findings, verdict };
+  let promptFile: string | null = null;
+  if (verdict === "red" && findings !== undefined) {
+    promptFile = checkPromptPath(ctx.surgery.worktree, ctx.pr);
+    writeFileAtomic(promptFile, fixPrompt(ctx, round, findings));
+  }
+  const summary = `pull request #${ctx.pr} ${verdictWords(verdict)}: ${roundText(round)}`;
+  ctx.log("pull-request-checked", { headSha, verdict, summary, prompt: promptFile });
+  return {
+    pr: ctx.pr,
+    branch: ctx.surgery.branch,
+    headSha,
+    verdict,
+    summary,
+    analysis,
+    findings: findings ?? null,
+    promptFile,
+  };
 }

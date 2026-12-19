@@ -261,6 +261,8 @@ export type SurgeryFacts = {
   reason: string | null;
   /** The quality gate of the last round SonarQube judged. */
   qualityGate: string | null;
+  /** What CI said about that round's commit, such as `CI failed (test: 1 failing test)`; null when it was not read. */
+  ci: string | null;
   /** SonarQube rules with new issues in an earlier round and none in the last one judged. */
   rulesFixed: string[];
 };
@@ -553,6 +555,11 @@ function isCell(value: unknown): boolean {
   return isObject(value) && typeof value.job === "string" && typeof value.point === "string";
 }
 
+/** What CI said, as a round records it; absent in a record written before the Gatekeeper read CI. */
+function isCiReport(value: unknown): boolean {
+  return value === undefined || (isObject(value) && typeof value.status === "string" && typeof value.summary === "string");
+}
+
 function isFindings(value: unknown): boolean {
   if (!isObject(value) || !isObject(value.qualityGate) || typeof value.qualityGate.status !== "string") {
     return false;
@@ -562,7 +569,8 @@ function isFindings(value: unknown): boolean {
     Array.isArray(issues) &&
     issues.every((issue) => isObject(issue) && typeof issue.rule === "string") &&
     Array.isArray(redCells) &&
-    redCells.every(isCell)
+    redCells.every(isCell) &&
+    isCiReport(value.ci)
   );
 }
 
@@ -1024,6 +1032,7 @@ export function surgeryOf(record: GateRecord): SurgeryFacts {
     status: record.outcome?.status ?? "in-progress",
     reason: record.outcome?.reason ?? null,
     qualityGate: judged.at(-1)?.findings.qualityGate.status ?? null,
+    ci: judged.at(-1)?.findings.ci?.summary ?? null,
     rulesFixed: rulesFixed(judged),
   };
 }

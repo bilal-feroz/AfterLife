@@ -9,7 +9,7 @@ import { isObject } from "../surgeon/support.ts";
 /** The label a green pull request gets when `AFTERLIFE_MERGE=human`. */
 export const READY_LABEL = "ready-for-human";
 export const READY_LABEL_COLOR = "0e8a16";
-export const READY_LABEL_DESCRIPTION = "Quality gate OK, crash matrix green, no blocking issues; a person merges it";
+export const READY_LABEL_DESCRIPTION = "CI passed, quality gate OK, crash matrix green, no blocking issues; a person merges it";
 
 export type PullRequestState = "OPEN" | "CLOSED" | "MERGED";
 

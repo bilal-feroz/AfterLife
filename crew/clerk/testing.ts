@@ -273,6 +273,7 @@ export function fixtureFacts(): NightFacts {
         status: "merged",
         reason: "quality gate OK, crash matrix green and no blocking new issues",
         qualityGate: "OK",
+        ci: null,
         rulesFixed: ["typescript:S1854"],
       },
     ],

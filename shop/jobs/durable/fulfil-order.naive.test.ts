@@ -1,10 +1,13 @@
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentWorkflowCheckpoint, AgentWorkflowStreamEvent } from "@future-agi/omega-core";
-import { CRASH_POINT_ENV, type CrashpointHooks, type PausePoint } from "../../../chaos/crashpoints.ts";
+import { CRASH_POINT_ENV, type CrashPointName, type CrashpointHooks, type PausePoint } from "../../../chaos/crashpoints.ts";
+import { brokenInvariants } from "../../../chaos/invariants.ts";
+import { naiveOmegaJob } from "../../../chaos/jobs.ts";
+import { MATRIX_ORDER, redPoints, runMatrix, type MatrixRow } from "../../../chaos/matrix.ts";
 import { getOrder, insertOrder, listEvents, setStatus, type NewOrder } from "../../db.ts";
 import { startShopFixture, type ShopFixture } from "../../testing.ts";
 import {
@@ -235,5 +238,59 @@ describe("fulfilOrderNaive", () => {
 
   it("throws for an order the shop does not have", async () => {
     await assert.rejects(fulfilOrderNaive(ctx(), "ord_404"), /order not found: ord_404/);
+  });
+});
+
+/** Every cell's point, whether it was green, and why it was red, for a readable failure. */
+function matrixSummary(rows: readonly MatrixRow[]): string {
+  return JSON.stringify(
+    rows.map((cell) => ({
+      point: cell.point,
+      ok: cell.ok,
+      killed: cell.killed,
+      broken: brokenInvariants(cell.invariants),
+      error: cell.error,
+    })),
+  );
+}
+
+// The job's own column of the crash matrix, with real kills. It lives with the
+// job, in a file the Surgeon may change, so a surgery that fixes the port updates
+// this expectation in the same pull request. On main the naive port stays red at
+// these two crash points: that contrast is what the crash matrix shows.
+describe("the naive port in the crash matrix", () => {
+  let fixture: ShopFixture;
+
+  before(async () => {
+    fixture = await startShopFixture();
+  });
+
+  after(async () => {
+    await fixture.close();
+  });
+
+  function run(points: readonly CrashPointName[]): Promise<MatrixRow[]> {
+    return runMatrix({ jobs: [naiveOmegaJob], points, services: fixture.urls, dir: join(fixture.dir, "cells"), log: () => {} });
+  }
+
+  it("naive-omega is red only where an effect lands before its checkpoint: it charges or ships twice", async () => {
+    const rows = await run(["after-reserve", "after-charge-before-ack", "after-charge", "after-shipment-before-ack"]);
+
+    assert.deepEqual(
+      redPoints(rows, "naive-omega"),
+      ["after-charge-before-ack", "after-shipment-before-ack"],
+      matrixSummary(rows),
+    );
+    assert.ok(rows.every((cell) => cell.killed), matrixSummary(rows));
+    assert.deepEqual(brokenInvariants(rows[1]?.invariants ?? []), ["charge-at-most-once"]);
+    assert.deepEqual(brokenInvariants(rows[3]?.invariants ?? []), ["ship-at-most-once"]);
+    assert.deepEqual(
+      rows.map((cell) => cell.duplicateChargeCents),
+      [0, MATRIX_ORDER.amountCents, 0, 0],
+    );
+    assert.deepEqual(
+      rows.map((cell) => cell.duplicateShipments),
+      [0, 0, 0, 1],
+    );
   });
 });

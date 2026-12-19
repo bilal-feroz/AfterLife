@@ -1,6 +1,6 @@
-// The Gatekeeper's note on a pull request it passed: SonarQube Cloud's quality
-// gate is OK, the crash matrix is green and no new issue blocks the merge. The
-// note lists the new issues that don't block it (MINOR, INFO, LOW), so they
+// The Gatekeeper's note on a pull request it passed: every CI check on its head
+// commit passed, SonarQube Cloud's quality gate is OK, the crash matrix is green
+// and no new issue blocks the merge. The note names the checks, and lists the new issues that don't block it (MINOR, INFO, LOW), so they
 // stay on record. It is the squash commit's body when the Gatekeeper merges,
 // and a comment on the pull request when a person merges
 // (`AFTERLIFE_MERGE=human`). The comment carries a marker naming the commit,
@@ -14,6 +14,8 @@ export type PassNoteInput = {
   pr: number;
   round: number;
   headSha: string;
+  /** What CI said about that commit, such as `CI passed (test, SonarCloud Code Analysis)`. */
+  ci: string;
   /** The round's new issues; none of them blocks, or the round would not have passed. */
   issues: readonly SonarIssue[];
 };
@@ -51,7 +53,7 @@ function issueLines(issues: readonly SonarIssue[]): string[] {
 /** The note's Markdown. Deterministic: the issues are sorted by file and line. */
 export function renderPassNote(input: PassNoteInput): string {
   return [
-    `Gatekeeper: pull request #${input.pr} passed in round ${input.round}, at commit ${input.headSha}. SonarQube Cloud's quality gate is OK, the crash matrix is green, and no new issue blocks the merge.`,
+    `Gatekeeper: pull request #${input.pr} passed in round ${input.round}, at commit ${input.headSha}. ${input.ci}, SonarQube Cloud's quality gate is OK, the crash matrix is green, and no new issue blocks the merge.`,
     "",
     ...issueLines(input.issues),
     "",

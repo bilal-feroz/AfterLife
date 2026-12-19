@@ -11,17 +11,21 @@ import { operate, surgeryPaths } from "../surgeon/operate.ts";
 import type { LogEntry } from "../surgeon/support.ts";
 import type { MatrixRow, SurgeonJob } from "../surgeon/task-file.ts";
 import { reply, sonarError, startFakeSonar, type FakeSonar, type FakeSonarQuery, type FakeSonarRequest } from "./fake-sonar.ts";
+import type { CiReport, GateCi } from "./ci.ts";
 import {
+  checkPromptPath,
+  checkPullRequest,
   fixCommitMessage,
   gate,
   gateRecordPath,
   MAX_ROUNDS,
   mergeModeOf,
-  PASSED_REASON,
   resumableSessionName,
   roundTrailerValue,
+  roundVerdict,
   stillRedReason,
   verdictOf,
+  verdictWords,
   type GateOptions,
   type GateRecord,
   type RoundFindings,
@@ -134,6 +138,34 @@ const SIGNED_IN_RULE = {
 
 /** The previous head of the pull request, which SonarQube analysed before the push. */
 const OLD_HEAD = "0123456789abcdef0123456789abcdef01234567";
+
+/** What a round that passes says. */
+const GREEN = "CI passed (test), quality gate OK, crash matrix green, no blocking new issues";
+const TEST_LINK = "https://github.com/bilal-feroz/AfterLife/actions/runs/7/job/70";
+const FAILING_TEST = "naive-omega is red only where an effect lands before its checkpoint: it charges or ships twice";
+/** `gh run view --log-failed` of the failed run: job, step and timestamp, then the line. */
+const CI_LOG = [
+  "\u2139 fail 1",
+  "\u2716 failing tests:",
+  "",
+  `\u2716 ${FAILING_TEST} (5123.4ms)`,
+  "  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:",
+]
+  .map((line) => `test\tRun npm test\t2026-12-19T03:41:00.1234567Z ${line}`)
+  .join("\n");
+
+/** CI kept in memory: one check, `test`, whose state for each head commit comes from `stateFor`; GitHub's head comes from `headFor`. */
+function fakeCi(stateFor: (sha: string) => string = () => "SUCCESS", headFor: (sha: string) => string = (sha) => sha) {
+  const looked: string[] = [];
+  const ci: GateCi = {
+    look: async (target) => {
+      looked.push(target.headSha);
+      return { headSha: headFor(target.headSha), checks: [{ name: "test", state: stateFor(target.headSha), bucket: "", link: TEST_LINK }] };
+    },
+    failedLog: async () => CI_LOG,
+  };
+  return { ci, looked };
+}
 
 /** What the fake SonarQube Cloud says about the pushed branch. */
 type Scenario = {
@@ -304,6 +336,7 @@ describe("gate", () => {
       log: (entry) => {
         logs.push(entry);
       },
+      ci: fakeCi().ci,
       ...more,
     };
   }
@@ -385,14 +418,16 @@ describe("gate", () => {
     assert.deepEqual(result, {
       status: "merged",
       round: 1,
-      reason: PASSED_REASON,
+      reason: GREEN,
       pr: PR,
       branch: BRANCH,
       rounds: 1,
       record: gateRecordPath(repo, NIGHT, PR),
+      verdicts: [`green in round 1: ${GREEN}`],
+      ci: "CI passed (test)",
     });
     assert.deepEqual(merges, [{ pr: PR, headSha: mainSha }]);
-    assert.deepEqual(mergeNotes, [renderPassNote({ pr: PR, round: 1, headSha: mainSha, issues: [] })]);
+    assert.deepEqual(mergeNotes, [renderPassNote({ pr: PR, round: 1, headSha: mainSha, ci: "CI passed (test)", issues: [] })]);
     assert.equal(await remoteHead(), mainSha);
     assert.deepEqual(runs, [{ job: "legacy", branch: BRANCH, worktree: surgeryPaths(repo, NIGHT, "legacy").worktree }]);
     assert.equal(attempts(), 0);
@@ -517,7 +552,7 @@ describe("gate", () => {
     assert.equal(result.rounds, MAX_ROUNDS);
     assert.equal(
       result.reason,
-      "still red after 3 rounds: quality gate ERROR, 1 failing condition, 1 blocking new issue, 0 red crash-matrix cells",
+      "still red after 3 rounds: CI passed (test), quality gate ERROR (1 failing condition), crash matrix green, 1 blocking new issue",
     );
     assert.deepEqual(merges, []);
     assert.deepEqual(labelled, []);
@@ -635,7 +670,10 @@ describe("gate", () => {
     assert.match(result.reason, /AFTERLIFE_MERGE=human leaves the merge to a person/);
     assert.deepEqual(unlabelled.labelled, [{ pr: PR, label: READY_LABEL }]);
     assert.deepEqual(unlabelled.merges, []);
-    assert.deepEqual(unlabelled.comments, [{ pr: PR, body: noteComment({ pr: PR, round: 1, headSha: mainSha, issues: [] }) }]);
+    assert.deepEqual(unlabelled.comments, [
+      { pr: PR, body: noteComment({ pr: PR, round: 1, headSha: mainSha, ci: "CI passed (test)", issues: [] }) },
+    ]);
+    assert.match(unlabelled.comments[0].body, /CI passed \(test\), SonarQube Cloud's quality gate is OK/);
 
     const labelled = fakeGitHub("OPEN", ["Ready-For-Human"]);
     const second = await gate(input(102), options(runMatrix, labelled.github, { AFTERLIFE_MERGE: "human" }));
@@ -701,7 +739,7 @@ describe("gate", () => {
 
     assert.equal(result.status, "merged");
     assert.equal(result.round, 1);
-    assert.equal(result.reason, PASSED_REASON);
+    assert.equal(result.reason, GREEN);
     assert.deepEqual(merges, [{ pr: PR, headSha: mainSha }]);
     assert.equal(attempts(), 0);
     const record = readRecord();
@@ -757,6 +795,107 @@ describe("gate", () => {
     assert.equal(attempts(), 0);
   });
 
+  it("a failed CI check makes the round red, with its failing test lines in the fix prompt, and nothing merges until CI passes", async () => {
+    const { ci, looked } = fakeCi((sha) => (sha === mainSha ? "FAILURE" : "SUCCESS"));
+    const { github, merges } = fakeGitHub();
+    const { runMatrix } = matrix([[GREEN_ROW]]);
+    const result = await gate(input(), options(runMatrix, github, {}, { ci }));
+
+    const head = await branchHead();
+    assert.notEqual(head, mainSha);
+    assert.equal(result.status, "merged");
+    assert.equal(result.round, 2);
+    assert.deepEqual(merges, [{ pr: PR, headSha: head }]);
+    assert.deepEqual(looked, [mainSha, head]);
+    const red = "CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues";
+    assert.deepEqual(result.verdicts, [`red in round 1: ${red}`, `green in round 2: ${GREEN}`]);
+    assert.equal(result.ci, "CI passed (test)");
+    const [first] = readRecord().rounds;
+    assert.equal(first.verdict, "red");
+    assert.equal(first.findings?.ci?.status, "failed");
+    const prompt = readFileSync(first.fix?.promptFile ?? "", "utf8");
+    assert.match(prompt, /, and it cannot merge yet: 1 failing CI check\. Fix every finding below in this worktree\.$/m);
+    assert.match(prompt, /^## CI: failed$/m);
+    assert.ok(prompt.includes(`### \`test\`: 1 failing test\n\nDetails: ${TEST_LINK}\n`), prompt);
+    assert.ok(
+      prompt.includes(`\n\u2716 ${FAILING_TEST} (5123.4ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:\n`),
+      prompt,
+    );
+    assert.doesNotMatch(prompt, /2026-12-19T03:41/);
+  });
+
+  it("auto-merge refuses a pull request whose CI fails: three red rounds, then a human", async () => {
+    const { ci } = fakeCi(() => "FAILURE");
+    const { github, merges, labelled } = fakeGitHub();
+    const { runMatrix } = matrix([[GREEN_ROW]]);
+    const result = await gate(input(), options(runMatrix, github, { AFTERLIFE_MERGE: "auto" }, { ci }));
+    assert.equal(result.status, "needs-human");
+    assert.equal(result.round, MAX_ROUNDS);
+    assert.equal(
+      result.reason,
+      "still red after 3 rounds: CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues",
+    );
+    assert.equal(result.ci, "CI failed (test: 1 failing test)");
+    assert.deepEqual(merges, []);
+    assert.deepEqual(labelled, []);
+  });
+
+  it("a check still running when the wait runs out makes the round red: CI did not finish", async () => {
+    const clock = fakeClock();
+    const { ci } = fakeCi(() => "IN_PROGRESS");
+    const { github, merges } = fakeGitHub();
+    const { runMatrix } = matrix([[GREEN_ROW]]);
+    const timing = { ci, sleep: clock.sleep, now: clock.now };
+    const result = await gate(input(), options(runMatrix, github, { CI_WAIT_TIMEOUT_SECONDS: "60" }, timing));
+    assert.equal(result.status, "needs-human");
+    assert.deepEqual(merges, []);
+    assert.equal(result.ci, "CI did not finish within 1 minute (test: in progress)");
+    assert.deepEqual(clock.sleeps.slice(0, 3), [10_000, 20_000, 30_000]);
+    const [first] = readRecord().rounds;
+    assert.equal(first.verdict, "red");
+    const prompt = readFileSync(first.fix?.promptFile ?? "", "utf8");
+    assert.match(prompt, /cannot merge yet: CI that did not finish in time\./);
+    assert.match(prompt, /^### `test`: still running$/m);
+  });
+
+  it("checks an existing pull request once: red on a failed CI check, with the fix prompt it would send, acting on nothing", async () => {
+    // The pull request's branch is on the remote only, as for a pull request opened on another night.
+    await git(repo, ["push", "--quiet", "origin", `main:refs/heads/${BRANCH}`]);
+    const { ci } = fakeCi(() => "FAILURE");
+    const { github, merges, comments, labelled } = fakeGitHub();
+    const { runMatrix, runs } = matrix([[GREEN_ROW]]);
+    const check = await checkPullRequest(input(), options(runMatrix, github, {}, { ci }));
+    const worktree = surgeryPaths(repo, NIGHT, "legacy").worktree;
+    assert.equal(check.verdict, "red");
+    assert.equal(check.headSha, mainSha);
+    assert.equal(
+      check.summary,
+      "pull request #101 red: CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues",
+    );
+    assert.equal(check.promptFile, checkPromptPath(worktree, PR));
+    const prompt = readFileSync(check.promptFile ?? "", "utf8");
+    assert.match(prompt, /^# Gatekeeper round 1 of 3: pull request #101/m);
+    assert.ok(prompt.includes(`\u2716 ${FAILING_TEST} (5123.4ms)`), prompt);
+    assert.equal(runs.length, 1);
+    assert.deepEqual([merges, comments, labelled], [[], [], []]);
+    assert.equal(attempts(), 0);
+    assert.equal(existsSync(gateRecordPath(repo, NIGHT, PR)), false);
+    assert.equal(await remoteHead(), mainSha);
+
+    const green = await checkPullRequest(input(), options(runMatrix, github, {}, { ci: fakeCi().ci }));
+    assert.equal(green.verdict, "green");
+    assert.equal(green.promptFile, null);
+
+    const moved = fakeCi(
+      () => "SUCCESS",
+      () => OLD_HEAD,
+    );
+    await assert.rejects(
+      checkPullRequest(input(), options(runMatrix, github, {}, { ci: moved.ci })),
+      /pull request #101's head is 0123456789abcdef/,
+    );
+  });
+
   it("stops before acting on invalid input or settings", async () => {
     const { github } = fakeGitHub();
     const { runMatrix, runs } = matrix([[GREEN_ROW]]);
@@ -770,6 +909,7 @@ describe("gate", () => {
     await assert.rejects(gate(input(), options(runMatrix, github, { TIRION_EXTRA_ARGS: "--deny-tool shell" })), /TIRION_EXTRA_ARGS/);
     await assert.rejects(gate(input(), options(runMatrix, github, { SONAR_HOST: "nope" })), /SONAR_HOST/);
     await assert.rejects(gate(input(), options(runMatrix, github, { SONAR_POLL_SECONDS: "0" })), /SONAR_POLL_SECONDS/);
+    await assert.rejects(gate(input(), options(runMatrix, github, { CI_WAIT_TIMEOUT_SECONDS: "0" })), /CI_WAIT_TIMEOUT_SECONDS/);
     assert.equal(existsSync(gateRecordPath(repo, NIGHT, PR)), false);
     assert.equal(existsSync(surgeryPaths(repo, NIGHT, "legacy").worktree), false);
     assert.equal(runs.length, 0);
@@ -779,9 +919,33 @@ describe("gate", () => {
 describe("gate helpers", () => {
   const tirion = { sessionId: undefined, finalText: "", outcome: { status: "completed" }, costUsd: 0.5 };
 
+  const CI_PASSED: CiReport = { status: "passed", headSha: "h", checks: [], blocking: [], summary: "CI passed (test)" };
+  const CI_FAILED: CiReport = { ...CI_PASSED, status: "failed", summary: "CI failed (test: 1 failing test)" };
+
   function findings(status: QualityGateStatus, redCells: MatrixRow[] = []): RoundFindings {
-    return { qualityGate: { status, conditions: [] }, issues: [], rules: {}, redCells, measures: {} };
+    return { qualityGate: { status, conditions: [] }, issues: [], rules: {}, redCells, measures: {}, ci: CI_PASSED };
   }
+
+  it("is red when a CI check did not pass, or CI was not read", () => {
+    assert.equal(verdictOf({ ...findings("OK"), ci: CI_FAILED }), "red");
+    assert.equal(verdictOf({ ...findings("OK"), ci: { ...CI_PASSED, status: "unfinished" } }), "red");
+    assert.equal(verdictOf({ ...findings("OK"), ci: undefined }), "red");
+    assert.equal(verdictOf({ ...findings("NONE"), ci: CI_FAILED }), "no-verdict");
+    assert.equal(
+      roundVerdict({ round: 1, verdict: "red", findings: { ...findings("OK"), ci: CI_FAILED } }),
+      "red in round 1: CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues",
+    );
+    assert.equal(
+      roundVerdict({ round: 2, verdict: "red", findings: { ...findings("OK"), ci: undefined } }),
+      "red in round 2: CI not read, quality gate OK, crash matrix green, no blocking new issues",
+    );
+    assert.equal(roundVerdict({ round: 3 }), "not checked in round 3: SonarQube reported no quality gate status for the pull request");
+    assert.equal(
+      roundVerdict({ round: 1, verdict: "no-verdict", analysis: { status: "NONE", polls: 2, reason: "no analysis" } }),
+      "no verdict in round 1: no analysis",
+    );
+    assert.equal(verdictWords("green"), "green");
+  });
 
   it("reads AFTERLIFE_MERGE", () => {
     assert.equal(mergeModeOf({}), "auto");
@@ -835,9 +999,12 @@ describe("gate helpers", () => {
       ...findings("ERROR", [RED_ROW, RED_ROW]),
       qualityGate: { status: "ERROR" as const, conditions: [{ metric: "m", status: "ERROR", comparator: "LT", threshold: "1", actual: "0" }] },
     };
-    assert.equal(stillRedReason(red, 3), "still red after 3 rounds: quality gate ERROR, 1 failing condition, 0 blocking new issues, 2 red crash-matrix cells");
+    assert.equal(
+      stillRedReason(red, 3),
+      "still red after 3 rounds: CI passed (test), quality gate ERROR (1 failing condition), crash matrix red (2 red cells), no blocking new issues",
+    );
     const blocked = { ...findings("OK"), issues: [newIssue("MAJOR"), newIssue("MINOR"), newIssue("INFO", ["HIGH"])] };
-    assert.equal(stillRedReason(blocked, 3), "still red after 3 rounds: quality gate OK, 0 failing conditions, 2 blocking new issues, 0 red crash-matrix cells");
+    assert.equal(stillRedReason(blocked, 3), "still red after 3 rounds: CI passed (test), quality gate OK, crash matrix green, 2 blocking new issues");
     assert.ok(gateRecordPath("repo", NIGHT, 7).endsWith(join(".afterlife", "gate", "2026-12-18-7.json")));
   });
 
