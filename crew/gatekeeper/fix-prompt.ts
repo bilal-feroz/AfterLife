@@ -1,13 +1,16 @@
 // The Gatekeeper's fix prompt: what kept a pull request from merging, written
 // for the same Tirion session that made it. Its first sentence names what
-// blocks the merge: failing quality gate conditions, blocking new issues (how
-// many, and the highest severity) and red crash-matrix cells. Then it lists the
-// failing conditions, the new SonarQube issues (rule, `file:line`, message and
-// why the rule matters) and the red cells. The same findings always render the
-// same bytes, so a resumed round hands Tirion the same prompt.
+// blocks the merge: CI checks that did not pass, failing quality gate
+// conditions, blocking new issues (how many, and the highest severity) and red
+// crash-matrix cells. Then it lists the CI checks that did not pass (with their
+// links and the failing test lines of their logs), the failing conditions, the
+// new SonarQube issues (rule, `file:line`, message and why the rule matters)
+// and the red cells. The same findings always render the same bytes, so a
+// resumed round hands Tirion the same prompt.
 
 import { CRASH_POINTS, type MatrixRow } from "../surgeon/task-file.ts";
 import { BLOCKING_DESCRIPTION, blockingIssues, effectiveSeverity, highestSeverity } from "./blocking.ts";
+import { findingDetail, type CiFinding, type CiReport } from "./ci.ts";
 import {
   byFileAndLine,
   compareText,
@@ -38,6 +41,8 @@ export type FixPromptInput = {
   /** Rule key to what SonarQube said about the rule; a rule missing here is still named, with its page. */
   rules: Readonly<Record<string, RuleNote>>;
   redCells: readonly MatrixRow[];
+  /** What CI said about the head commit; without it, the prompt has no CI section. */
+  ci?: CiReport;
   /** Whether Tirion can run commands; when its shell tool is off, the Gatekeeper runs the checks. */
   canRunCommands: boolean;
   /** How to re-run the crash matrix for this job. */
@@ -91,6 +96,18 @@ export function joinAnd(parts: readonly string[]): string {
   return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
+function ciBlocker(ci: CiReport | undefined): string | undefined {
+  if (ci === undefined || ci.status === "passed") {
+    return undefined;
+  }
+  const failed = ci.blocking.filter((finding) => finding.outcome === "failed").length;
+  const checks = plural(failed, "failing CI check", "failing CI checks");
+  if (ci.status === "failed") {
+    return checks;
+  }
+  return failed === 0 ? "CI that did not finish in time" : `${checks} and CI that did not finish in time`;
+}
+
 function gateBlocker(gate: QualityGate): string | undefined {
   const failing = failingConditions(gate).length;
   if (failing > 0) {
@@ -113,8 +130,8 @@ function matrixBlocker(redCells: readonly MatrixRow[]): string | undefined {
 }
 
 /** What keeps the pull request from merging, in words; empty when nothing does. */
-export function blockers(input: Pick<FixPromptInput, "qualityGate" | "issues" | "redCells">): string[] {
-  const found = [gateBlocker(input.qualityGate), issuesBlocker(input.issues), matrixBlocker(input.redCells)];
+export function blockers(input: Pick<FixPromptInput, "qualityGate" | "issues" | "redCells" | "ci">): string[] {
+  const found = [ciBlocker(input.ci), gateBlocker(input.qualityGate), issuesBlocker(input.issues), matrixBlocker(input.redCells)];
   return found.filter((blocker): blocker is string => blocker !== undefined);
 }
 
@@ -134,6 +151,57 @@ function heading(input: FixPromptInput): string[] {
     opening(input),
     "",
   ];
+}
+
+/** A code fence longer than any run of backticks in `lines`, so no line closes it. */
+export function fenceFor(lines: readonly string[]): string {
+  const runs = lines.flatMap((line) => (line.match(/`+/g) ?? []).map((run) => run.length));
+  return "`".repeat(Math.max(2, ...runs) + 1);
+}
+
+function byCheckName(a: CiFinding, b: CiFinding): number {
+  return compareText(a.name, b.name) || compareText(a.link, b.link);
+}
+
+function ciFindingTitle(finding: CiFinding): string {
+  return finding.outcome === "pending" ? "still running" : findingDetail(finding);
+}
+
+function ciFindingBody(finding: CiFinding): string[] {
+  const link = finding.link === "" ? [] : [`Details: ${finding.link}`, ""];
+  if (finding.outcome === "pending") {
+    const why = "It was still running when the Gatekeeper stopped waiting. There is nothing to fix for it unless your change makes it hang or run much longer.";
+    return [...link, why, ""];
+  }
+  if (finding.lines.length > 0) {
+    const fence = fenceFor(finding.lines);
+    return [...link, "The failing tests in its log:", "", `${fence}text`, ...finding.lines, fence, ""];
+  }
+  if (finding.logError !== "") {
+    return [...link, `Its log could not be read: ${oneLine(finding.logError)}`, ""];
+  }
+  return [...link, "Its log shows no failing test lines; its details say what it found.", ""];
+}
+
+function ciSection(ci: CiReport | undefined): string[] {
+  if (ci === undefined) {
+    return [];
+  }
+  if (ci.status === "passed") {
+    const names = ci.checks.map((check) => `\`${oneLine(check.name)}\``).sort(compareText);
+    return ["## CI: passed", "", `Every check on the head commit passed: ${joinAnd(names)}.`, ""];
+  }
+  const title = ci.status === "failed" ? "failed" : "did not finish";
+  const must = `${ci.summary}. Every check on commit \`${ci.headSha}\` must pass before the merge.`;
+  if (ci.blocking.length === 0) {
+    return [`## CI: ${title}`, "", must, ""];
+  }
+  const findings = [...ci.blocking].sort(byCheckName).flatMap((finding) => [
+    `### \`${oneLine(finding.name)}\`: ${ciFindingTitle(finding)}`,
+    "",
+    ...ciFindingBody(finding),
+  ]);
+  return [`## CI: ${title}`, "", `${must} The checks that did not pass:`, "", ...findings];
 }
 
 function gateSection(gate: QualityGate): string[] {
@@ -296,6 +364,7 @@ function beforeYouFinish(input: FixPromptInput): string[] {
 export function renderFixPrompt(input: FixPromptInput): string {
   return [
     ...heading(input),
+    ...ciSection(input.ci),
     ...gateSection(input.qualityGate),
     ...issuesSection(input.issues, input.rules),
     ...matrixSection(input.redCells),

@@ -1,7 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { Exec, ExecOptions } from "../surgeon/exec.ts";
-import { commentBodies, ghGate, hasLabel, labelNames, parsePrView, READY_LABEL, READY_LABEL_COLOR } from "./github.ts";
+import {
+  commentBodies,
+  ghGate,
+  hasLabel,
+  labelNames,
+  parsePrView,
+  READY_LABEL,
+  READY_LABEL_COLOR,
+  READY_LABEL_DESCRIPTION,
+} from "./github.ts";
 
 type Call = { command: string; args: readonly string[]; options?: ExecOptions };
 
@@ -71,11 +80,13 @@ describe("gatekeeper github", () => {
       calls.map((call) => call.args),
       [
         ["label", "list", "--json", "name", "--limit", "1000"],
-        ["label", "create", READY_LABEL, "--color", READY_LABEL_COLOR, "--description", calls[1].args[6]],
+        ["label", "create", READY_LABEL, "--color", READY_LABEL_COLOR, "--description", READY_LABEL_DESCRIPTION],
         ["pr", "edit", "101", "--add-label", READY_LABEL],
       ],
     );
-    assert.match(String(calls[1].args[6]), /Quality gate OK/);
+    // The label promises what the Gatekeeper checked before it: every CI check passed and the quality gate is OK.
+    assert.match(READY_LABEL_DESCRIPTION, /^CI passed, quality gate OK, /);
+    assert.match(READY_LABEL_DESCRIPTION, /crash matrix green/);
   });
 
   it("only adds the label when the repository has it", async () => {

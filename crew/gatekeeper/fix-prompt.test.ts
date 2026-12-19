@@ -1,9 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { MatrixRow } from "../surgeon/task-file.ts";
+import type { CiCheck, CiFinding, CiReport } from "./ci.ts";
 import {
   blockers,
   cell,
+  fenceFor,
   issueRow,
   joinAnd,
   location,
@@ -339,6 +341,174 @@ describe("fix prompt", () => {
     );
     assert.match(text, /^- `external_eslint_repo:no-console`: SonarQube sent no rationale for this rule\.$/m);
     assert.doesNotMatch(text, /Fourth message" /);
+  });
+});
+
+const HEAD = "fe4c4a647f8577cee1dda4e5b5d0f607c5000426";
+const TEST_LINK = "https://github.com/bilal-feroz/AfterLife/actions/runs/7/job/70";
+const SONAR_LINK = "https://sonarcloud.io/dashboard?id=bilal-feroz_AfterLife&pullRequest=101";
+const TEST_LINES = [
+  "✖ naive-omega is red only where an effect lands before its checkpoint: it charges or ships twice (5123.4ms)",
+  "  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:",
+];
+
+const SONAR_PASSED: CiCheck = { name: "SonarCloud Code Analysis", state: "SUCCESS", bucket: "pass", link: SONAR_LINK };
+
+const TEST_FAILED: CiFinding = {
+  name: "test",
+  state: "FAILURE",
+  bucket: "fail",
+  link: TEST_LINK,
+  outcome: "failed",
+  failingTests: 1,
+  lines: TEST_LINES,
+  logError: "",
+};
+
+const CI_FAILED: CiReport = {
+  status: "failed",
+  headSha: HEAD,
+  checks: [{ name: "test", state: "FAILURE", bucket: "fail", link: TEST_LINK }, SONAR_PASSED],
+  blocking: [TEST_FAILED],
+  summary: "CI failed (test: 1 failing test)",
+};
+
+/** One `## ` section of a prompt, from its heading to the next one. */
+function sectionOf(prompt: string, heading: string): string {
+  const start = prompt.indexOf(`\n${heading}\n`);
+  assert.ok(start !== -1, `no ${heading} in:\n${prompt}`);
+  const end = prompt.indexOf("\n## ", start + 1);
+  return prompt.slice(start + 1, end + 1);
+}
+
+describe("fix prompt: CI", () => {
+  it("lists each check that did not pass, with its link and the failing test lines of its log", () => {
+    const text = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [], ci: CI_FAILED }));
+    assert.equal(
+      openingOf(text),
+      `${CHECKED}, and it cannot merge yet: 1 failing CI check. Fix every finding below in this worktree.`,
+    );
+    assert.equal(
+      sectionOf(text, "## CI: failed"),
+      [
+        "## CI: failed",
+        "",
+        `CI failed (test: 1 failing test). Every check on commit \`${HEAD}\` must pass before the merge. The checks that did not pass:`,
+        "",
+        "### `test`: 1 failing test",
+        "",
+        `Details: ${TEST_LINK}`,
+        "",
+        "The failing tests in its log:",
+        "",
+        "```text",
+        ...TEST_LINES,
+        "```",
+        "",
+        "",
+      ].join("\n"),
+    );
+    // The CI comes first, then SonarQube's findings.
+    assert.ok(text.indexOf("## CI: failed") < text.indexOf("## Quality gate: OK"));
+  });
+
+  it("names CI first among what blocks the merge", () => {
+    const text = renderFixPrompt(input({ ci: CI_FAILED }));
+    assert.equal(
+      openingOf(text),
+      `${CHECKED}, and it cannot merge yet: 1 failing CI check, 2 failing quality gate conditions, 3 blocking new issues (highest severity CRITICAL) and 2 red crash-matrix cells. Fix every finding below in this worktree.`,
+    );
+    assert.deepEqual(blockers({ qualityGate: { status: "OK", conditions: [] }, issues: [], redCells: [], ci: CI_FAILED }), ["1 failing CI check"]);
+  });
+
+  it("says which checks passed, and adds nothing to what blocks", () => {
+    const passed: CiReport = {
+      status: "passed",
+      headSha: HEAD,
+      checks: [{ name: "test", state: "SUCCESS", bucket: "pass", link: TEST_LINK }, SONAR_PASSED],
+      blocking: [],
+      summary: "CI passed (test, SonarCloud Code Analysis)",
+    };
+    const text = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [], ci: passed }));
+    assert.equal(openingOf(text), `${CHECKED}, and nothing in it blocks the merge.`);
+    assert.equal(
+      sectionOf(text, "## CI: passed"),
+      "## CI: passed\n\nEvery check on the head commit passed: `SonarCloud Code Analysis` and `test`.\n\n",
+    );
+  });
+
+  it("marks a check still running at the timeout, and a failed check whose log could not be read", () => {
+    const running: CiFinding = {
+      ...SONAR_PASSED,
+      state: "IN_PROGRESS",
+      bucket: "pending",
+      outcome: "pending",
+      failingTests: null,
+      lines: [],
+      logError: "",
+    };
+    const unread: CiFinding = { ...TEST_FAILED, failingTests: null, lines: [], logError: "gh run view 7 exited with 1:\nno logs" };
+    const unfinished: CiReport = {
+      status: "unfinished",
+      headSha: HEAD,
+      checks: [],
+      blocking: [unread, running],
+      summary: "CI did not finish within 30 minutes (test: failed; SonarCloud Code Analysis: in progress)",
+    };
+    const text = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [], ci: unfinished }));
+    assert.equal(
+      openingOf(text),
+      `${CHECKED}, and it cannot merge yet: 1 failing CI check and CI that did not finish in time. Fix every finding below in this worktree.`,
+    );
+    assert.equal(
+      sectionOf(text, "## CI: did not finish"),
+      [
+        "## CI: did not finish",
+        "",
+        `CI did not finish within 30 minutes (test: failed; SonarCloud Code Analysis: in progress). Every check on commit \`${HEAD}\` must pass before the merge. The checks that did not pass:`,
+        "",
+        "### `SonarCloud Code Analysis`: still running",
+        "",
+        `Details: ${SONAR_LINK}`,
+        "",
+        "It was still running when the Gatekeeper stopped waiting. There is nothing to fix for it unless your change makes it hang or run much longer.",
+        "",
+        "### `test`: failed",
+        "",
+        `Details: ${TEST_LINK}`,
+        "",
+        "Its log could not be read: gh run view 7 exited with 1: no logs",
+        "",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("says when no check reported at all, and when a failed check's log names no test", () => {
+    const none: CiReport = {
+      status: "unfinished",
+      headSha: HEAD,
+      checks: [],
+      blocking: [],
+      summary: `CI did not finish within 30 minutes (no check has reported on ${HEAD} yet)`,
+    };
+    const silent = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [], ci: none }));
+    assert.equal(openingOf(silent), `${CHECKED}, and it cannot merge yet: CI that did not finish in time. Fix every finding below in this worktree.`);
+    assert.match(silent, /^## CI: did not finish\n\nCI did not finish within 30 minutes \(no check has reported on fe4c4a6\w+ yet\)\. Every check on commit `fe4c4a6\w+` must pass before the merge\.\n\n## Quality gate/m);
+
+    const status: CiFinding = { ...TEST_FAILED, name: "ci/jenkins", link: "", failingTests: null, lines: [] };
+    const failed: CiReport = { ...CI_FAILED, blocking: [status], summary: "CI failed (ci/jenkins: failed)" };
+    const text = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [], ci: failed }));
+    assert.match(text, /^### `ci\/jenkins`: failed\n\nIts log shows no failing test lines; its details say what it found\.$/m);
+  });
+
+  it("fences the log lines with more backticks than any line holds", () => {
+    assert.equal(fenceFor([]), "```");
+    assert.equal(fenceFor(["`x` and ``y``"]), "```");
+    assert.equal(fenceFor(["a ``` b", "c"]), "````");
+    const fenced: CiFinding = { ...TEST_FAILED, lines: ["Expected ```code```"] };
+    const text = renderFixPrompt(input({ ...GATE_OK_MATRIX_GREEN, issues: [], ci: { ...CI_FAILED, blocking: [fenced] } }));
+    assert.match(text, /^````text\nExpected ```code```\n````$/m);
   });
 });
 
