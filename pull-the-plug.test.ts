@@ -421,6 +421,7 @@ describe("the drill's report", () => {
       status: "FAILED",
       outcome: "order_escaped",
       reason: "fetch failed",
+      attempts: 1,
     };
     const text = renderDrillReport({ ...reportOf(evidence), held: true, escaped: [escaped] });
     assert.ok(
@@ -564,7 +565,7 @@ describe("the drill's children", () => {
 });
 
 describe("the drill's setup: outages until enough orders are stuck", () => {
-  type Plan = { order?: OutageResult["order"]; error?: string };
+  type Plan = { order?: OutageResult["order"]; error?: string; attempts?: number };
 
   /** Answers each outage with the next of `plans`, and records every outage it was asked for. */
   function scripted(plans: readonly Plan[]): { tried: OutagePlan[]; tryOutage: OutageTry } {
@@ -578,6 +579,7 @@ describe("the drill's setup: outages until enough orders are stuck", () => {
         killed: plan.order?.outcome === "order_stuck",
         ...(plan.order === undefined ? {} : { order: plan.order }),
         ...(plan.error === undefined ? {} : { error: plan.error }),
+        attempts: plan.attempts ?? (plan.order === undefined ? 0 : 1),
       };
     };
     return { tried, tryOutage };
@@ -612,6 +614,7 @@ describe("the drill's setup: outages until enough orders are stuck", () => {
         status: "FAILED",
         outcome: "order_escaped",
         reason: "fetch failed",
+        attempts: 1,
       },
     ]);
     assert.equal(
@@ -649,8 +652,13 @@ describe("the drill's setup: outages until enough orders are stuck", () => {
       status: "DONE",
       outcome: "order_escaped",
       reason: null,
+      attempts: 1,
     };
     assert.equal(escapeText(base), "outage 5 escaped: order ord_x ended DONE before after-shipment");
+    assert.equal(
+      escapeText({ ...base, attempts: 10, reason: "the worker found the order DONE, not PENDING, and left it alone" }),
+      "outage 5 escaped after trying 10 orders: order ord_x ended DONE before after-shipment: the worker found the order DONE, not PENDING, and left it alone",
+    );
     assert.equal(
       escapeText({ ...base, outcome: "double_picked" }),
       "outage 5 escaped: two legacy workers ran order ord_x, which ended DONE",
@@ -658,7 +666,7 @@ describe("the drill's setup: outages until enough orders are stuck", () => {
     assert.equal(escapeText({ ...base, status: "PENDING" }), "outage 5 escaped: order ord_x is PENDING, not stuck, after after-shipment");
     assert.equal(escapeText({ ...base, status: null }), "outage 5 escaped: order ord_x is gone, not stuck, after after-shipment");
     const plan = { index: 7, waitMs: 0, crash: { jobId: OUTAGE_JOB_ID, point: "after-reserve" as const, seed: 1 }, disruption: { kind: "none" as const } };
-    assert.deepEqual(escapedOutageOf({ outage: plan, planHash: "h", killed: false, error: "the job did not reach its crash point" }), {
+    assert.deepEqual(escapedOutageOf({ outage: plan, planHash: "h", killed: false, error: "the job did not reach its crash point", attempts: 0 }), {
       outage: 7,
       point: "after-reserve",
       planHash: "h",
@@ -666,7 +674,16 @@ describe("the drill's setup: outages until enough orders are stuck", () => {
       status: null,
       outcome: null,
       reason: "the job did not reach its crash point",
+      attempts: 0,
     });
+    const taken = { id: "ord_y", status: "DONE" as const, outcome: "order_escaped" as const, reason: "the worker found the order DONE, not PENDING, and left it alone" };
+    const retried = escapedOutageOf({ outage: plan, planHash: "h", killed: false, order: taken, error: "no PENDING order within 60000 ms", attempts: 3 });
+    assert.equal(retried.attempts, 3);
+    assert.equal(retried.reason, taken.reason, "the last order's own reason comes before why no next order turned up");
+    assert.equal(
+      escapeText(retried),
+      "outage 7 escaped after trying 3 orders: order ord_y ended DONE before after-reserve: the worker found the order DONE, not PENDING, and left it alone",
+    );
   });
 });
 

@@ -16,9 +16,12 @@ import {
   gateProblems,
   gatherFacts,
   isGateRecordName,
+  isListedProblem,
   isTroubleEvent,
   jobAutopsies,
   nightModeOf,
+  OUTAGE_RETRY_EVENT,
+  outageOutcomesOf,
   parseEventLine,
   parseEventLog,
   problemOfEvent,
@@ -333,6 +336,48 @@ describe("the night's log", () => {
       workersDied: 0,
       outcomes: { killed: 0, missed: 0, failed: 0, unknown: 0 },
     });
+  });
+
+  it("counts an outage whose first order was taken and whose second was killed as one outage that killed, and lists neither the miss nor the retry", () => {
+    const outageLines = (hash: string, at: string) => (event: string, detail: Record<string, unknown>): NightEvent => ({
+      at,
+      role: "chaos",
+      event,
+      detail: { outage: 0, plan_hash: hash, ...detail },
+    });
+    const reason = "the worker found the order DONE, not PENDING, and left it alone";
+    const taken = (line: ReturnType<typeof outageLines>, orderId: string): NightEvent[] => [
+      line("crash_point_not_reached", { order_id: orderId, point: "before-done", exit_code: 0, reason }),
+      line("order_escaped", { order_id: orderId, status: "DONE", killed: false, reason }),
+    ];
+    const first = outageLines("a".repeat(64), "2026-12-18T01:00:00.000Z");
+    const killedOnSecond = [
+      first("outage_started", { order_id: "ord_1_000899", plan: { point: "before-done" } }),
+      ...taken(first, "ord_1_000899"),
+      first(OUTAGE_RETRY_EVENT, { attempt: 2, taken_order_id: "ord_1_000899", order_id: "ord_1_000900" }),
+      first("worker_killed", { order_id: "ord_1_000900", point: "before-done", pid: 4242 }),
+      first("order_stuck", { order_id: "ord_1_000900", status: "PROCESSING", killed: true }),
+    ];
+    assert.deepEqual(outageOutcomesOf(killedOnSecond), { killed: 1, missed: 0, failed: 0, unknown: 0 });
+    const time = timeOfDeathOf({ path: "log", events: killedOnSecond, unreadableLines: 0 });
+    assert.deepEqual([time.outages, time.workersDied], [1, 1], "a retry opens no new outage");
+    assert.equal(isTroubleEvent(OUTAGE_RETRY_EVENT), true, "its name says retried...");
+    assert.deepEqual(killedOnSecond.filter(isListedProblem), [], "...but a taken order is the shop working as usual");
+
+    // An outage whose every order was taken ends missed, and one whose retry found no order says so in What went wrong.
+    const second = outageLines("b".repeat(64), "2026-12-18T01:30:00.000Z");
+    const allTaken = [
+      second("outage_started", { order_id: "ord_1_000950" }),
+      ...taken(second, "ord_1_000950"),
+      second(OUTAGE_RETRY_EVENT, { attempt: 2, taken_order_id: "ord_1_000950", order_id: "ord_1_000951" }),
+      ...taken(second, "ord_1_000951"),
+      second("outage_failed", { attempt: 3, taken_order_id: "ord_1_000951", error: "no PENDING order within 300000 ms" }),
+    ];
+    assert.deepEqual(outageOutcomesOf([...killedOnSecond, ...allTaken]), { killed: 1, missed: 1, failed: 0, unknown: 0 });
+    assert.deepEqual(
+      allTaken.filter(isListedProblem).map((event) => problemOfEvent(event).what),
+      ["outage_failed: no PENDING order within 300000 ms"],
+    );
   });
 });
 
