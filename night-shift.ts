@@ -29,7 +29,8 @@
 //
 // Every child's stdout and stderr are appended to `runs/<child>.log`, so
 // nothing is lost. The outage generator's lines about each outage
-// (CHAOS_EVENTS: how it started, the kill or the miss, what became of the
+// (CHAOS_EVENTS: how it started, the kill or the miss, each retry on another
+// order when another worker took the last one first, what became of each
 // order, the payment trouble, and every failure) also go to the night's log,
 // with role chaos, a readable message, and the order id, plan hash and crash
 // point in the details.
@@ -119,6 +120,7 @@ export const CHAOS_EVENTS = [
   "double_picked",
   "crash_point_not_reached",
   "order_escaped",
+  "outage_retried",
   "outage_failed",
   "disruption_started",
   "disruption_failed",
@@ -401,7 +403,20 @@ export type ChaosLine = { event: ChaosEvent; message: string; details: Record<st
 type ChaosFacts = { entry: LogEntry; order: string; point: string; plan: string };
 
 /** The fields of an outage line the night's log keeps, besides the crash point. */
-const KEPT_DETAILS = ["outage", "order_id", "plan_hash", "pid", "status", "kind", "duration_ms", "killed", "reason", "error"] as const;
+const KEPT_DETAILS = [
+  "outage",
+  "order_id",
+  "plan_hash",
+  "attempt",
+  "taken_order_id",
+  "pid",
+  "status",
+  "kind",
+  "duration_ms",
+  "killed",
+  "reason",
+  "error",
+] as const;
 
 function isChaosEvent(value: unknown): value is ChaosEvent {
   return (CHAOS_EVENTS as readonly unknown[]).includes(value);
@@ -483,6 +498,14 @@ function escapedMessage({ entry, order, point, plan }: ChaosFacts): string {
   return `the outage missed: order ${order} is ${status ?? "gone"}, not stuck, after the outage at ${point} (${plan})${becauseOf(entry)}`;
 }
 
+/** An outage that tries another order: which order was taken first, which it tries now, and which attempt that is. */
+function retriedMessage({ entry, order, point, plan }: ChaosFacts): string {
+  const taken = textOf(entry.taken_order_id) ?? "(order unknown)";
+  const attempt = textOf(entry.attempt);
+  const which = attempt === undefined ? "" : `, attempt ${attempt}`;
+  return `another legacy worker took order ${taken} first; the outage tries order ${order} instead${which}, to be SIGKILLed at ${point} (${plan})`;
+}
+
 function restoreFailedMessage(entry: LogEntry, plan: string): string {
   const which = entry.plan_hash === undefined ? (textOf(entry.reason) ?? "no outage named") : plan;
   return `could not put the payment service back (${which}): ${errorOf(entry)}`;
@@ -499,6 +522,7 @@ const CHAOS_MESSAGES: Readonly<Record<ChaosEvent, (facts: ChaosFacts) => string>
   crash_point_not_reached: ({ entry, order, point, plan }) =>
     `the outage missed: the legacy worker on order ${order} exited (${workerExitOf(entry)}) before the kill at ${point} (${plan})${becauseOf(entry)}`,
   order_escaped: escapedMessage,
+  outage_retried: retriedMessage,
   outage_failed: ({ entry, order, point, plan }) =>
     `the outage${entry.order_id === undefined ? "" : ` on order ${order}`} failed at ${point} (${plan}): ${errorOf(entry)}`,
   disruption_started: ({ entry, plan }) => disruptionMessage(entry, plan),

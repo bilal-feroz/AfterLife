@@ -957,6 +957,38 @@ describe("every outcome of an outage in the night's log", () => {
     const atStartup = route({ event: "payments_restore_failed", reason: "startup" });
     assert.equal(atStartup?.message, "could not put the payment service back (startup): no error given");
   });
+
+  it("says when an outage tries another order because another worker took the last one first, keeping both order ids", () => {
+    const route = chaosRouter();
+    route({ event: "outage_started", outage: 3, plan_hash: HASH, plan: { point: "before-done" }, order_id: "ord_1_000899" });
+    const retried = route({
+      service: "outage-generator",
+      event: "outage_retried",
+      outage: 3,
+      plan_hash: HASH,
+      attempt: 2,
+      taken_order_id: "ord_1_000899",
+      order_id: "ord_1_000900",
+    });
+    assert.equal(
+      retried?.message,
+      "another legacy worker took order ord_1_000899 first; the outage tries order ord_1_000900 instead, attempt 2, to be SIGKILLed at before-done (plan 0123456789ab)",
+    );
+    assert.deepEqual(retried?.details, {
+      source: "outage-generator",
+      outage: 3,
+      order_id: "ord_1_000900",
+      plan_hash: HASH,
+      attempt: 2,
+      taken_order_id: "ord_1_000899",
+      point: "before-done",
+    });
+    const bare = route({ event: "outage_retried", order_id: "ord_2" });
+    assert.equal(
+      bare?.message,
+      "another legacy worker took order (order unknown) first; the outage tries order ord_2 instead, to be SIGKILLed at an unknown crash point (plan unknown)",
+    );
+  });
 });
 
 describe("a shift that crosses midnight UTC", () => {
