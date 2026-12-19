@@ -112,9 +112,24 @@ function git(exec: Exec, cwd: string, args: readonly string[]): Promise<string> 
 }
 
 /**
+ * Whether `repo` is a whole clone: it has a `.git` and its HEAD names a commit.
+ * `git clone` writes `.git` before it fetches anything, so a clone killed
+ * halfway has a `.git` whose HEAD names no commit yet.
+ */
+export async function isWholeClone(exec: Exec, repo: string): Promise<boolean> {
+  // Without a `.git` of its own, git would answer for the repository around the folder.
+  if (!existsSync(join(repo, ".git"))) {
+    return false;
+  }
+  const head = await exec("git", ["rev-parse", "--verify", "--quiet", "HEAD"], { cwd: repo });
+  return head.code === 0;
+}
+
+/**
  * Make the clone of `source` at `repo`, with `remote` (a bare repository) as
  * its `origin`, and push the clone's branch there. Each part looks before it
- * acts, so a night killed halfway reuses what it made. Returns the branch.
+ * acts, so a night killed halfway reuses what it made, and makes again a clone
+ * the kill cut short. Returns the branch.
  */
 export async function ensureThrowawayClone(request: CloneRequest): Promise<{ base: string }> {
   const exec = request.exec ?? execCommand;
@@ -122,8 +137,8 @@ export async function ensureThrowawayClone(request: CloneRequest): Promise<{ bas
     mkdirSync(request.remote, { recursive: true });
     await git(exec, request.remote, ["init", "--quiet", "--bare"]);
   }
-  if (!existsSync(join(request.repo, ".git"))) {
-    // A clone killed before it wrote `.git` left at most a partial folder.
+  if (!(await isWholeClone(exec, request.repo))) {
+    // A clone killed halfway left a partial folder, or a `.git` whose HEAD names no commit yet.
     rmSync(request.repo, { recursive: true, force: true, maxRetries: 5 });
     mkdirSync(dirname(request.repo), { recursive: true });
     await git(exec, dirname(request.repo), ["clone", "--quiet", request.source, request.repo]);

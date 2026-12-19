@@ -11,6 +11,21 @@
 // trailer, so a crew restarted mid-surgery reuses the Tirion session, the
 // commit and the pull request instead of making new ones. External effects run
 // at least once, made safe by these look-before-you-act checks.
+//
+// A kill can stop any step halfway, and the step then runs again:
+// - the worktree: ensureWorktree repairs one a killed `git worktree add` left
+//   half made, and removes the lock files a killed git left (a killed
+//   `git add` or `git commit` leaves the worktree's `index.lock`);
+// - the task file and the surgery's state: written to a temp file, then
+//   renamed; the task file is the same bytes on every run;
+// - Tirion's session: Omega's store writes to a temp file, then renames, under
+//   a lock whose dead owner is cleared; the restarted supervisor marks the
+//   killed run failed, and Tirion resumes the same session (`--resume-existing`)
+//   on the files it already changed;
+// - the commit: found again by its trailer; a kill before the branch moved
+//   leaves no commit, and the next run makes it;
+// - the push: skipped when the remote already holds the commit;
+// - the pull request: `gh pr list --head` looks before `gh pr create` acts.
 
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -252,6 +267,7 @@ async function prepareWorktree(surgery: Surgery): Promise<string> {
     branch: surgery.paths.branch,
     base: surgery.base,
     exec: surgery.exec,
+    log: surgery.log,
   });
   surgery.log(created ? "worktree-created" : "worktree-reused", { branch: surgery.paths.branch });
   const failingPoints = failingPointsOf(surgery.job);

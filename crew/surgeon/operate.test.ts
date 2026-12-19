@@ -228,6 +228,34 @@ describe("operate", () => {
     assert.equal(events("pr-reused").length, 1);
   });
 
+  it("repairs a worktree a kill left half made inside git worktree add, then operates once", async () => {
+    const paths = surgeryPaths(repo, NIGHT, "legacy");
+    await git(repo, ["worktree", "add", "--quiet", "-b", BRANCH, paths.worktree, "main"]);
+    const gitDir = (await git(paths.worktree, ["rev-parse", "--absolute-git-dir"])).trim();
+    // As the pull-the-plug drill left it: `.git` written, a HEAD that does not resolve, the worktree still locked.
+    rmSync(join(gitDir, "HEAD"));
+    writeFileSync(join(gitDir, "locked"), "initializing\n");
+    const { prs, drafts } = fakePullRequests();
+    const log = (entry: LogEntry): void => {
+      logs.push(entry);
+    };
+
+    const result = await operate({ night: NIGHT, job: legacyJob(), repo }, { env: env(), pullRequests: prs, log });
+
+    assert.equal(result.prNumber, 101);
+    assert.equal(drafts.length, 1);
+    assert.equal(await surgeryCommits(), 1);
+    assert.equal(
+      readFileSync(join(paths.worktree, JOB_FILE), "utf8"),
+      readFileSync(join(FIXTURES_DIR, "legacy-job.after.txt"), "utf8"),
+    );
+    const repairs = events("worktree-repaired");
+    assert.equal(repairs.length, 1);
+    assert.equal(repairs[0].path, paths.worktree);
+    assert.match(String(repairs[0].found), /^a half-made worktree: HEAD does not resolve/);
+    assert.equal(events("worktree-created").length, 1);
+  });
+
   it("retries exit 75 up to twice", async () => {
     const { prs } = fakePullRequests();
     const log = (entry: LogEntry): void => {

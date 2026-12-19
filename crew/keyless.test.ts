@@ -12,6 +12,7 @@ import {
   gateRecordsDir,
   handsFor,
   handsRepo,
+  isWholeClone,
   keylessEnv,
   keylessPaths,
   keylessSonarRoutes,
@@ -193,5 +194,26 @@ describe("a throwaway clone and the fake SonarQube", () => {
     } finally {
       await sonar.close();
     }
+  });
+
+  it("makes the clone again when a kill cut `git clone` short", async () => {
+    const source = join(dir, "source");
+    await seedSource(source);
+    const paths = keylessPaths(source, NIGHT);
+    const request = { source, repo: paths.repo, remote: paths.remote };
+    assert.equal(await isWholeClone(execCommand, paths.repo), false, "no folder, no clone");
+    await ensureThrowawayClone(request);
+    assert.equal(await isWholeClone(execCommand, paths.repo), true);
+
+    // What a kill leaves after `git clone` wrote `.git` and before it fetched: a HEAD that names no commit.
+    writeFileSync(join(paths.repo, ".git", "HEAD"), "ref: refs/heads/not-fetched-yet\n");
+    writeFileSync(join(paths.repo, "left-by-the-kill.txt"), "half\n");
+    assert.equal(await isWholeClone(execCommand, paths.repo), false);
+
+    assert.deepEqual(await ensureThrowawayClone(request), { base: "main" });
+
+    assert.equal(await isWholeClone(execCommand, paths.repo), true);
+    assert.equal(existsSync(join(paths.repo, "left-by-the-kill.txt")), false, "the half-made clone was made again");
+    assert.equal((await git(paths.repo, ["remote", "get-url", "origin"])).trim(), paths.remote);
   });
 });

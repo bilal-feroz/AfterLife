@@ -1,9 +1,12 @@
 // The git steps of a surgery. Each one looks before it acts, so running it
 // again after a crash finds its own earlier result instead of doing it twice.
+// What a killed git left half done is repaired, not trusted (ensureWorktree).
 
-import { existsSync, mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { execCommand, mustSucceed, type Exec } from "./exec.ts";
+import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { performance } from "node:perf_hooks";
+import { execCommand, mustSucceed, type Exec, type ExecResult } from "./exec.ts";
+import { logLine } from "./support.ts";
 
 /**
  * Where the crew keeps its own state in a worktree, such as the task file. A
@@ -13,16 +16,41 @@ export const CREW_STATE_DIR = ".afterlife";
 
 export type GitIdentity = { name: string; email: string };
 
+/** Gets one event; the caller writes it as one JSON line. */
+export type GitLog = (event: string, detail: Record<string, unknown>) => void;
+
 export type WorktreeRequest = {
   repo: string;
   path: string;
   branch: string;
   base: string;
   exec?: Exec;
+  /** Gets one `worktree-repaired` event per repair. Default: one JSON line on standard output. */
+  log?: GitLog;
+  /**
+   * A git lock file last changed before this moment (ms since the epoch) was
+   * left by a git that a kill stopped. Default: when this process started. The
+   * crew runs its git commands one at a time and waits for each, so after a
+   * restart no git of its own can still hold a lock that old.
+   */
+  staleBefore?: number;
 };
+
+/** What is at a worktree's path. */
+export type WorktreeHealth =
+  | { status: "absent" }
+  | { status: "ready"; gitDir: string }
+  | { status: "half-made"; reason: string };
+
+type WorktreeContext = Required<WorktreeRequest>;
 
 function git(exec: Exec, cwd: string, args: readonly string[]): Promise<string> {
   return mustSucceed(exec, "git", args, { cwd });
+}
+
+/** What a git command said: its error output, else its standard output. */
+function said(result: ExecResult): string {
+  return result.stderr.trim() || result.stdout.trim();
 }
 
 async function branchExists(exec: Exec, repo: string, branch: string): Promise<boolean> {
@@ -32,23 +60,197 @@ async function branchExists(exec: Exec, repo: string, branch: string): Promise<b
   return result.code === 0;
 }
 
-/** Reuse the worktree at `path`, or add it: on `branch` if that exists, else on a new branch from `base`. */
-export async function ensureWorktree(request: WorktreeRequest): Promise<{ created: boolean }> {
-  const exec = request.exec ?? execCommand;
-  if (existsSync(join(request.path, ".git"))) {
-    const current = (await git(exec, request.path, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
-    if (current !== request.branch) {
-      throw new Error(`worktree ${request.path} is on ${current}, not ${request.branch}`);
+function logToStdout(event: string, detail: Record<string, unknown>): void {
+  logLine({ at: new Date().toISOString(), actor: "git", event, ...detail });
+}
+
+function worktreeContext(request: WorktreeRequest): WorktreeContext {
+  return {
+    ...request,
+    exec: request.exec ?? execCommand,
+    log: request.log ?? logToStdout,
+    staleBefore: request.staleBefore ?? performance.timeOrigin,
+  };
+}
+
+/**
+ * What is at `path`: nothing, a worktree on `branch` that git can use, or what
+ * a killed `git worktree add` left there. That one writes `.git` first, then
+ * HEAD, and the index last, when its checkout is done; a kill in between leaves
+ * a `.git` whose HEAD does not resolve, or a worktree with no index. A working
+ * worktree on another branch is a real conflict, not a crash leftover, and throws.
+ */
+export async function inspectWorktree(exec: Exec, path: string, branch: string): Promise<WorktreeHealth> {
+  if (!existsSync(path)) {
+    return { status: "absent" };
+  }
+  // Without a `.git` of its own, git would answer for the repository around the folder.
+  if (!existsSync(join(path, ".git"))) {
+    return { status: "half-made", reason: "the folder has no .git" };
+  }
+  const head = await exec("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: path });
+  if (head.code !== 0) {
+    return { status: "half-made", reason: `HEAD does not resolve: ${said(head)}` };
+  }
+  const gitDir = resolve(path, (await git(exec, path, ["rev-parse", "--absolute-git-dir"])).trim());
+  if (!existsSync(join(gitDir, "index"))) {
+    return { status: "half-made", reason: "it has no index: its checkout never finished" };
+  }
+  const current = head.stdout.trim();
+  if (current !== branch) {
+    throw new Error(`worktree ${path} is on ${current}, not ${branch}`);
+  }
+  return { status: "ready", gitDir };
+}
+
+/** The lock files git takes in the repository's own folder to change its index, config and refs, `branch` included. */
+export function repositoryLockFiles(commonDir: string, branch: string): string[] {
+  return [
+    join(commonDir, "index.lock"),
+    join(commonDir, "config.lock"),
+    join(commonDir, "packed-refs.lock"),
+    join(commonDir, "refs", "heads", `${branch}.lock`),
+  ];
+}
+
+/** The lock files git takes in one worktree's git folder to change its index and its HEAD. */
+export function worktreeLockFiles(gitDir: string): string[] {
+  return [join(gitDir, "index.lock"), join(gitDir, "HEAD.lock")];
+}
+
+/**
+ * Remove each of `files` that was last changed before `staleBefore`: a git a
+ * kill stopped left it, and the next git that needs it would fail with "File
+ * exists". A newer lock may belong to a git that is still running, and stays.
+ * Returns the files removed.
+ */
+export function removeStaleLocks(files: readonly string[], staleBefore: number): string[] {
+  const removed: string[] = [];
+  for (const file of files) {
+    const changed = changedAt(file);
+    if (changed !== undefined && changed < staleBefore) {
+      rmSync(file, { force: true });
+      removed.push(file);
     }
+  }
+  return removed;
+}
+
+/** When `file` was last changed, or undefined when there is no such file. */
+function changedAt(file: string): number | undefined {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    // No such file, or no such folder above it: there is no lock to remove.
+    return undefined;
+  }
+}
+
+async function commonDirOf(exec: Exec, repo: string): Promise<string> {
+  return resolve(repo, (await git(exec, repo, ["rev-parse", "--git-common-dir"])).trim());
+}
+
+/**
+ * Take away what a killed `git worktree add` left at the worktree's path. It
+ * is unlocked first: the killed add left it locked ("initializing"), and
+ * `git worktree prune` never forgets a locked worktree. Either git command may
+ * fail on what the kill left; the folder is then deleted here. Returns what
+ * was removed.
+ */
+async function clearHalfMadeWorktree(ctx: WorktreeContext): Promise<string[]> {
+  const removed: string[] = [];
+  const unlocked = await ctx.exec("git", ["worktree", "unlock", ctx.path], { cwd: ctx.repo });
+  if (unlocked.code === 0) {
+    removed.push("its lock (git worktree unlock)");
+  }
+  const removal = await ctx.exec("git", ["worktree", "remove", "--force", "--force", ctx.path], { cwd: ctx.repo });
+  if (removal.code === 0) {
+    removed.push("the worktree (git worktree remove)");
+  }
+  if (existsSync(ctx.path)) {
+    rmSync(ctx.path, { recursive: true, force: true, maxRetries: 5 });
+    removed.push(`the folder ${ctx.path}`);
+  }
+  return removed;
+}
+
+/** `git worktree prune`: forget the worktrees whose folder is gone. Returns the lines in which git named them. */
+async function pruneWorktrees(ctx: WorktreeContext): Promise<string[]> {
+  const pruned = await ctx.exec("git", ["worktree", "prune", "--verbose"], { cwd: ctx.repo });
+  if (pruned.code !== 0) {
+    throw new Error(`git worktree prune --verbose exited with ${pruned.code}: ${said(pruned)}`);
+  }
+  return `${pruned.stdout}\n${pruned.stderr}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+}
+
+async function addWorktree(ctx: WorktreeContext): Promise<void> {
+  const known = await branchExists(ctx.exec, ctx.repo, ctx.branch);
+  mkdirSync(dirname(ctx.path), { recursive: true });
+  const args = known
+    ? ["worktree", "add", ctx.path, ctx.branch]
+    : ["worktree", "add", "-b", ctx.branch, ctx.path, ctx.base];
+  await git(ctx.exec, ctx.repo, args);
+}
+
+/**
+ * Clear the way to add the worktree: what a killed add left at its path, git's
+ * record of worktrees whose folder is gone, and stale locks. Returns what was removed.
+ */
+async function clearTheWay(ctx: WorktreeContext, health: WorktreeHealth, commonDir: string): Promise<string[]> {
+  const removed: string[] = health.status === "half-made" ? await clearHalfMadeWorktree(ctx) : [];
+  removed.push(...(await pruneWorktrees(ctx)));
+  const adminDir = join(commonDir, "worktrees", basename(ctx.path));
+  removed.push(
+    ...removeStaleLocks([...worktreeLockFiles(adminDir), ...repositoryLockFiles(commonDir, ctx.branch)], ctx.staleBefore),
+  );
+  return removed;
+}
+
+function describeFound(health: WorktreeHealth, branch: string): string {
+  if (health.status === "half-made") {
+    return `a half-made worktree: ${health.reason}`;
+  }
+  return health.status === "ready" ? `a worktree on ${branch}` : "no worktree";
+}
+
+/** A repair deletes what is at `path`, so `path` must never be the repository or hold it. */
+function assertPathOutsideRepo(path: string, repo: string): void {
+  const fromPath = relative(resolve(path), resolve(repo));
+  const outside = fromPath === ".." || fromPath.startsWith(`..${sep}`) || isAbsolute(fromPath);
+  if (!outside) {
+    throw new Error(`the worktree path ${path} must not be the repository ${repo} or hold it`);
+  }
+}
+
+/**
+ * Reuse the worktree at `path`, or add it: on `branch` if that exists, else on
+ * a new branch from `base`. Safe to run again after a kill at any point:
+ * - a worktree a killed `git worktree add` left half made is removed, git's
+ *   record of it pruned, and the worktree added again;
+ * - lock files a killed git left (older than `staleBefore`) are removed, so the
+ *   next git does not fail on them;
+ * - a working worktree on another branch is a real conflict and throws.
+ * Every repair is logged as one `worktree-repaired` event naming the path and what was removed.
+ */
+export async function ensureWorktree(request: WorktreeRequest): Promise<{ created: boolean }> {
+  const ctx = worktreeContext(request);
+  assertPathOutsideRepo(ctx.path, ctx.repo);
+  const health = await inspectWorktree(ctx.exec, ctx.path, ctx.branch);
+  const commonDir = await commonDirOf(ctx.exec, ctx.repo);
+  const removed =
+    health.status === "ready"
+      ? removeStaleLocks([...worktreeLockFiles(health.gitDir), ...repositoryLockFiles(commonDir, ctx.branch)], ctx.staleBefore)
+      : await clearTheWay(ctx, health, commonDir);
+  if (removed.length > 0) {
+    ctx.log("worktree-repaired", { path: ctx.path, found: describeFound(health, ctx.branch), removed });
+  }
+  if (health.status === "ready") {
     return { created: false };
   }
-  await git(exec, request.repo, ["worktree", "prune"]);
-  const known = await branchExists(exec, request.repo, request.branch);
-  mkdirSync(dirname(request.path), { recursive: true });
-  const args = known
-    ? ["worktree", "add", request.path, request.branch]
-    : ["worktree", "add", "-b", request.branch, request.path, request.base];
-  await git(exec, request.repo, args);
+  await addWorktree(ctx);
   return { created: true };
 }
 

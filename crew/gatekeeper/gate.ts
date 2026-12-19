@@ -426,6 +426,7 @@ async function prepareWorktree(ctx: GateContext): Promise<void> {
     branch: ctx.surgery.branch,
     base: ctx.base,
     exec: ctx.exec,
+    log: ctx.log,
   });
   ctx.log(created ? "worktree-created" : "worktree-reused", { branch: ctx.surgery.branch });
 }
