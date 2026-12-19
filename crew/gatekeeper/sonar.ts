@@ -5,13 +5,21 @@
 // Every call is a GET to one of READ_ONLY_ENDPOINTS. There is no function here
 // that marks an issue as a false positive, changes a quality gate or changes
 // anything else: SonarQube is the merge authority, and the crew can only read it.
+//
+// A GET whose connection dropped is tried again (services/kit/connect-retry.ts,
+// CREW_CONNECT_RETRIES), whether the host is SonarQube Cloud or the keyless
+// night's stand-in on 127.0.0.1. An HTTP answer is never tried again.
 
+import { connectRetryPolicyFromEnv, senderFor, type ClientOptions, type Send } from "../../services/kit/connect-retry.ts";
+import { logLine } from "../../services/kit/http.ts";
 import { isObject, nonEmpty, positiveInteger, type Env } from "../surgeon/support.ts";
 
 export const DEFAULT_SONAR_HOST = "https://sonarcloud.io";
 /** AFTERLIFE's own project on SonarQube Cloud. It is public, so reading it needs no token. */
 export const DEFAULT_PROJECT_KEY = "bilal-feroz_AfterLife";
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** Names SonarQube in the connect retries' log lines. */
+export const SONAR_SERVICE = "sonarqube";
 export const PAGE_SIZE = 100;
 /** At most this many pages of issues are read (PAGE_SIZE each). */
 export const MAX_ISSUE_PAGES = 10;
@@ -236,12 +244,17 @@ export function errorMessage(body: string): string {
   return messages.length > 0 ? messages.join("; ") : body.trim().slice(0, 200);
 }
 
-async function getJson(config: SonarConfig, endpoint: ReadOnlyEndpoint, params: Params): Promise<Record<string, unknown>> {
+async function getJson(
+  config: SonarConfig,
+  send: Send,
+  endpoint: ReadOnlyEndpoint,
+  params: Params,
+): Promise<Record<string, unknown>> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (config.token !== undefined) {
     headers.authorization = `Bearer ${config.token}`;
   }
-  const response = await fetch(endpointUrl(config.host, endpoint, params), {
+  const response = await send(endpointUrl(config.host, endpoint, params).href, {
     method: "GET",
     headers,
     signal: AbortSignal.timeout(config.timeoutMs),
@@ -467,10 +480,10 @@ export function parsePullRequests(json: Record<string, unknown>): SonarPullReque
   });
 }
 
-async function searchNewIssues(config: SonarConfig, target: PullRequestTarget): Promise<SonarIssue[]> {
+async function searchNewIssues(config: SonarConfig, send: Send, target: PullRequestTarget): Promise<SonarIssue[]> {
   const issues: SonarIssue[] = [];
   for (let page = 1; page <= MAX_ISSUE_PAGES; page += 1) {
-    const json = await getJson(config, "api/issues/search", {
+    const json = await getJson(config, send, "api/issues/search", {
       componentKeys: config.projectKey,
       pullRequest: String(target.pullRequest),
       resolved: "false",
@@ -487,24 +500,29 @@ async function searchNewIssues(config: SonarConfig, target: PullRequestTarget): 
   return issues.sort(byFileAndLine);
 }
 
-/** A client that can only read. */
-export function createSonarClient(config: SonarConfig = sonarConfig()): SonarClient {
+/**
+ * A client that can only read. A GET whose connection dropped is tried again
+ * as `options.connectRetry` says; without it, as CREW_CONNECT_RETRIES in this
+ * process's environment says, logging to stdout.
+ */
+export function createSonarClient(config: SonarConfig = sonarConfig(), options: ClientOptions = {}): SonarClient {
+  const send = senderFor(SONAR_SERVICE, options.connectRetry ?? connectRetryPolicyFromEnv(process.env, logLine));
   return {
     qualityGate: async (target) =>
       parseQualityGate(
-        await getJson(config, "api/qualitygates/project_status", { projectKey: config.projectKey, ...targetParams(target) }),
+        await getJson(config, send, "api/qualitygates/project_status", { projectKey: config.projectKey, ...targetParams(target) }),
       ),
-    newIssues: (target) => searchNewIssues(config, target),
-    rule: async (key) => parseRule(await getJson(config, "api/rules/show", { key, organization: config.organization }), key),
+    newIssues: (target) => searchNewIssues(config, send, target),
+    rule: async (key) => parseRule(await getJson(config, send, "api/rules/show", { key, organization: config.organization }), key),
     measures: async (component, metrics, target) =>
       parseMeasures(
-        await getJson(config, "api/measures/component", {
+        await getJson(config, send, "api/measures/component", {
           component,
           metricKeys: metrics.join(","),
           ...targetParams(target),
         }),
       ),
     pullRequests: async () =>
-      parsePullRequests(await getJson(config, "api/project_pull_requests/list", { project: config.projectKey })),
+      parsePullRequests(await getJson(config, send, "api/project_pull_requests/list", { project: config.projectKey })),
   };
 }

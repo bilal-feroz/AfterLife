@@ -10,6 +10,8 @@
 // the main branch's analyses, so it cannot tell.)
 
 import { setTimeout as sleepFor } from "node:timers/promises";
+import { connectRetryPolicyFromEnv } from "../../services/kit/connect-retry.ts";
+import { logLine } from "../../services/kit/http.ts";
 import { positiveInteger, type Env } from "../surgeon/support.ts";
 import { createSonarClient, sonarConfig, type SonarClient, type SonarPullRequest } from "./sonar.ts";
 
@@ -86,7 +88,7 @@ async function pollOnce(sonar: Pick<SonarClient, "pullRequests">, pr: number | s
 export async function waitForAnalysis(pr: number | string, headSha: string, options: WaitOptions = {}): Promise<AnalysisWait> {
   const env = options.env ?? process.env;
   const settings = options.settings ?? waitSettings(env);
-  const sonar = options.sonar ?? createSonarClient(sonarConfig(env));
+  const sonar = options.sonar ?? createSonarClient(sonarConfig(env), { connectRetry: connectRetryPolicyFromEnv(env, logLine) });
   const sleep = options.sleep ?? ((ms: number) => sleepFor(ms));
   const now = options.now ?? Date.now;
   const log = options.log ?? (() => undefined);

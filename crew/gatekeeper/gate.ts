@@ -27,6 +27,7 @@
 
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { connectRetryPolicyFromEnv } from "../../services/kit/connect-retry.ts";
 import { execCommand, mustSucceed, type Exec } from "../surgeon/exec.ts";
 import {
   commitAll,
@@ -390,7 +391,7 @@ function gateContext(input: GateInput, options: GateOptions): GateContext {
     github: options.github ?? ghGate({ cwd: repo, bin: nonEmpty(env.GH_BIN), exec }),
     ci: options.ci ?? ghCi({ cwd: repo, bin: nonEmpty(env.GH_BIN), exec }),
     ciSettings: ciWaitSettings(env),
-    sonar: options.sonar ?? createSonarClient(config),
+    sonar: options.sonar ?? createSonarClient(config, { connectRetry: connectRetryPolicyFromEnv(env, logger) }),
     projectKey: config.projectKey,
     runMatrix: options.runMatrix,
     remote: nonEmpty(env.AFTERLIFE_GIT_REMOTE) ?? "origin",
