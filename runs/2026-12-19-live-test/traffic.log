@@ -1,0 +1,95 @@
+{"at":"2026-12-19T17:42:56.029Z","service":"traffic","event":"traffic_started","db":"C:\\Users\\bilal\\Desktop\\AfterLife-live\\.afterlife\\shop.db","orders_per_minute":4,"seed":1,"workers":2}
+{"at":"2026-12-19T17:42:56.036Z","service":"traffic","event":"order_placed","order_id":"ord_1_000001","sku":"SKU-LAMP","quantity":2,"amount_cents":9998}
+(node:4740) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"at":"2026-12-19T17:42:56.141Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000001","status":"DONE"}
+{"at":"2026-12-19T17:43:11.051Z","service":"traffic","event":"order_placed","order_id":"ord_1_000002","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:43:11.219Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000002","status":"DONE"}
+{"at":"2026-12-19T17:43:26.048Z","service":"traffic","event":"order_placed","order_id":"ord_1_000003","sku":"SKU-CHAIR","quantity":2,"amount_cents":17998}
+{"at":"2026-12-19T17:43:26.390Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000003","status":"DONE"}
+{"at":"2026-12-19T17:43:41.050Z","service":"traffic","event":"order_placed","order_id":"ord_1_000004","sku":"SKU-MUG","quantity":2,"amount_cents":2598}
+{"at":"2026-12-19T17:43:41.509Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000004","status":"DONE"}
+{"at":"2026-12-19T17:43:56.048Z","service":"traffic","event":"order_placed","order_id":"ord_1_000005","sku":"SKU-MUG","quantity":1,"amount_cents":1299}
+{"at":"2026-12-19T17:43:56.666Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000005","status":"DONE"}
+{"at":"2026-12-19T17:44:11.038Z","service":"traffic","event":"order_placed","order_id":"ord_1_000006","sku":"SKU-MUG","quantity":1,"amount_cents":1299}
+{"at":"2026-12-19T17:44:11.780Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000006","status":"DONE"}
+{"at":"2026-12-19T17:44:26.063Z","service":"traffic","event":"order_placed","order_id":"ord_1_000007","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:44:26.932Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000007","status":"DONE"}
+{"at":"2026-12-19T17:44:41.063Z","service":"traffic","event":"order_placed","order_id":"ord_1_000008","sku":"SKU-LAMP","quantity":2,"amount_cents":9998}
+{"at":"2026-12-19T17:44:41.100Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000008","status":"DONE"}
+{"at":"2026-12-19T17:44:56.045Z","service":"traffic","event":"order_placed","order_id":"ord_1_000009","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:44:56.277Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000009","status":"DONE"}
+{"at":"2026-12-19T17:45:11.047Z","service":"traffic","event":"order_placed","order_id":"ord_1_000010","sku":"SKU-MUG","quantity":2,"amount_cents":2598}
+{"at":"2026-12-19T17:45:11.448Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000010","status":"DONE"}
+{"at":"2026-12-19T17:45:26.037Z","service":"traffic","event":"order_placed","order_id":"ord_1_000011","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:45:26.585Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000011","status":"DONE"}
+{"at":"2026-12-19T17:45:41.043Z","service":"traffic","event":"order_placed","order_id":"ord_1_000012","sku":"SKU-CHAIR","quantity":3,"amount_cents":26997}
+{"at":"2026-12-19T17:45:41.749Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000012","status":"DONE"}
+{"at":"2026-12-19T17:45:56.055Z","service":"traffic","event":"order_placed","order_id":"ord_1_000013","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:45:56.952Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000013","status":"DONE"}
+{"at":"2026-12-19T17:46:11.052Z","service":"traffic","event":"order_placed","order_id":"ord_1_000014","sku":"SKU-MUG","quantity":1,"amount_cents":1299}
+{"at":"2026-12-19T17:46:11.092Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000014","status":"DONE"}
+{"at":"2026-12-19T17:46:26.044Z","service":"traffic","event":"order_placed","order_id":"ord_1_000015","sku":"SKU-CHAIR","quantity":2,"amount_cents":17998}
+{"at":"2026-12-19T17:46:26.263Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000015","status":"DONE"}
+{"at":"2026-12-19T17:46:41.052Z","service":"traffic","event":"order_placed","order_id":"ord_1_000016","sku":"SKU-LAMP","quantity":1,"amount_cents":4999}
+{"at":"2026-12-19T17:46:41.408Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000016","status":"DONE"}
+{"at":"2026-12-19T17:46:56.037Z","service":"traffic","event":"order_placed","order_id":"ord_1_000017","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:46:56.579Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000017","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:47:11.044Z","service":"traffic","event":"order_placed","order_id":"ord_1_000018","sku":"SKU-CHAIR","quantity":2,"amount_cents":17998}
+{"at":"2026-12-19T17:47:11.740Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000018","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:47:26.057Z","service":"traffic","event":"order_placed","order_id":"ord_1_000019","sku":"SKU-CHAIR","quantity":3,"amount_cents":26997}
+{"at":"2026-12-19T17:47:26.903Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000019","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:47:41.053Z","service":"traffic","event":"order_placed","order_id":"ord_1_000020","sku":"SKU-CHAIR","quantity":3,"amount_cents":26997}
+{"at":"2026-12-19T17:47:42.057Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000020","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:47:56.058Z","service":"traffic","event":"order_placed","order_id":"ord_1_000021","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:47:56.208Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000021","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:48:11.060Z","service":"traffic","event":"order_placed","order_id":"ord_1_000022","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:48:11.340Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000022","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:48:26.044Z","service":"traffic","event":"order_placed","order_id":"ord_1_000023","sku":"SKU-MUG","quantity":3,"amount_cents":3897}
+{"at":"2026-12-19T17:48:26.529Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000023","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:48:41.047Z","service":"traffic","event":"order_placed","order_id":"ord_1_000024","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:48:41.714Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000024","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:48:56.048Z","service":"traffic","event":"order_placed","order_id":"ord_1_000025","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:48:56.885Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000025","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:49:11.050Z","service":"traffic","event":"order_placed","order_id":"ord_1_000026","sku":"SKU-MUG","quantity":1,"amount_cents":1299}
+{"at":"2026-12-19T17:49:12.012Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000026","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:49:26.051Z","service":"traffic","event":"order_placed","order_id":"ord_1_000027","sku":"SKU-LAMP","quantity":2,"amount_cents":9998}
+{"at":"2026-12-19T17:49:26.146Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000027","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:49:41.036Z","service":"traffic","event":"order_placed","order_id":"ord_1_000028","sku":"SKU-MUG","quantity":1,"amount_cents":1299}
+{"at":"2026-12-19T17:49:41.304Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000028","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:49:56.051Z","service":"traffic","event":"order_placed","order_id":"ord_1_000029","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:49:56.451Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000029","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:50:11.040Z","service":"traffic","event":"order_placed","order_id":"ord_1_000030","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:50:11.616Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000030","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:50:26.040Z","service":"traffic","event":"order_placed","order_id":"ord_1_000031","sku":"SKU-LAMP","quantity":2,"amount_cents":9998}
+{"at":"2026-12-19T17:50:26.751Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000031","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:50:41.037Z","service":"traffic","event":"order_placed","order_id":"ord_1_000032","sku":"SKU-LAMP","quantity":1,"amount_cents":4999}
+{"at":"2026-12-19T17:50:41.905Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000032","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:50:56.048Z","service":"traffic","event":"order_placed","order_id":"ord_1_000033","sku":"SKU-LAMP","quantity":1,"amount_cents":4999}
+{"at":"2026-12-19T17:50:56.066Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000033","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:51:11.041Z","service":"traffic","event":"order_placed","order_id":"ord_1_000034","sku":"SKU-MUG","quantity":1,"amount_cents":1299}
+{"at":"2026-12-19T17:51:11.197Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000034","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:51:26.036Z","service":"traffic","event":"order_placed","order_id":"ord_1_000035","sku":"SKU-MUG","quantity":1,"amount_cents":1299}
+{"at":"2026-12-19T17:51:26.364Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000035","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:51:41.042Z","service":"traffic","event":"order_placed","order_id":"ord_1_000036","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:51:41.512Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000036","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:51:56.050Z","service":"traffic","event":"order_placed","order_id":"ord_1_000037","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:51:56.649Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000037","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:52:11.052Z","service":"traffic","event":"order_placed","order_id":"ord_1_000038","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:52:11.810Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000038","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:52:26.038Z","service":"traffic","event":"order_placed","order_id":"ord_1_000039","sku":"SKU-CHAIR","quantity":3,"amount_cents":26997}
+{"at":"2026-12-19T17:52:27.003Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000039","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:52:41.044Z","service":"traffic","event":"order_placed","order_id":"ord_1_000040","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:52:41.137Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000040","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:52:56.039Z","service":"traffic","event":"order_placed","order_id":"ord_1_000041","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:52:56.270Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000041","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:53:11.044Z","service":"traffic","event":"order_placed","order_id":"ord_1_000042","sku":"SKU-LAMP","quantity":2,"amount_cents":9998}
+{"at":"2026-12-19T17:53:11.434Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000042","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:53:26.040Z","service":"traffic","event":"order_placed","order_id":"ord_1_000043","sku":"SKU-LAMP","quantity":3,"amount_cents":14997}
+{"at":"2026-12-19T17:53:26.582Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000043","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:53:41.049Z","service":"traffic","event":"order_placed","order_id":"ord_1_000044","sku":"SKU-CHAIR","quantity":3,"amount_cents":26997}
+{"at":"2026-12-19T17:53:41.733Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000044","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:53:56.039Z","service":"traffic","event":"order_placed","order_id":"ord_1_000045","sku":"SKU-CHAIR","quantity":1,"amount_cents":8999}
+{"at":"2026-12-19T17:53:56.926Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000045","status":"FAILED","error":"payments service replied 503 service_unavailable"}
+{"at":"2026-12-19T17:54:11.042Z","service":"traffic","event":"order_placed","order_id":"ord_1_000046","sku":"SKU-LAMP","quantity":1,"amount_cents":4999}
+{"at":"2026-12-19T17:54:11.086Z","service":"legacy-worker","event":"order_finished","order_id":"ord_1_000046","status":"FAILED","error":"payments service replied 503 service_unavailable"}
