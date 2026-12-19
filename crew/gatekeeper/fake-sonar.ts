@@ -5,7 +5,7 @@
 // own errors.
 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { listen, loopbackUrl } from "../../services/kit/http.ts";
 
 export type FakeSonarQuery = Record<string, string>;
 
@@ -69,7 +69,7 @@ function send(res: ServerResponse, answered: FakeSonarReply): void {
   res.end(body);
 }
 
-/** Start the fake on a free port of 127.0.0.1. */
+/** Start the fake on a free port of 127.0.0.1, never one fetch refuses to connect to (see listen in services/kit/http.ts). */
 export async function startFakeSonar(routes: Readonly<Record<string, FakeSonarRoute>>): Promise<FakeSonar> {
   const requests: FakeSonarRequest[] = [];
   const server = createServer((req, res) => {
@@ -79,10 +79,9 @@ export async function startFakeSonar(routes: Readonly<Record<string, FakeSonarRo
     req.resume();
     void answer(routes, request).then((answered) => send(res, answered));
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+  const port = await listen(server, 0);
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: loopbackUrl(port),
     requests,
     close: () =>
       new Promise<void>((resolve, reject) => {

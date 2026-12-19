@@ -3,11 +3,10 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { LogEntry } from "../services/kit/http.ts";
+import { listen, type LogEntry } from "../services/kit/http.ts";
 import { waitFor } from "../services/kit/testing.ts";
 import { resetClock, setClock } from "./clock.ts";
 import { getOrder, insertOrder, listEvents, type NewOrder } from "./db.ts";
@@ -38,8 +37,7 @@ describe("the worker's clients", () => {
       requests += 1;
       req.socket.destroy();
     });
-    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const url = `http://127.0.0.1:${await listen(server, 0)}`;
     try {
       const clients = workerClients({ payments: url, inventory: url, shipping: url, mail: url });
       await assert.rejects(clients.inventory.listReservations("ord_1"), /fetch failed/);

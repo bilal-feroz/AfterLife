@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LIVE_ENV_VARS, functionModel } from "@future-agi/omega-core/testing";
+import { listen } from "../../services/kit/http.ts";
 import type { LogEntry } from "../surgeon/support.ts";
 import { coroner } from "./renderers/coroner.ts";
 import {
@@ -46,10 +47,7 @@ async function startWebhook(status: number): Promise<Webhook> {
       res.end();
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  assert.ok(address !== null && typeof address === "object");
-  hook.url = `http://127.0.0.1:${address.port}/api/webhooks/1/${SECRET}`;
+  hook.url = `http://127.0.0.1:${await listen(server, 0)}/api/webhooks/1/${SECRET}`;
   hook.close = () =>
     new Promise<void>((resolve) => {
       server.closeAllConnections();

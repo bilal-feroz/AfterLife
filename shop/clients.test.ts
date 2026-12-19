@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import type { LogEntry } from "../services/kit/http.ts";
+import { listen, type LogEntry } from "../services/kit/http.ts";
 import { httpCaller, waitFor } from "../services/kit/testing.ts";
 import {
   byOrder,
@@ -192,8 +191,7 @@ describe("service clients against a broken upstream", () => {
       }
       res.writeHead(500).end();
     });
-    await new Promise<void>((resolveListen) => upstream.listen(0, "127.0.0.1", resolveListen));
-    baseUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    baseUrl = `http://127.0.0.1:${await listen(upstream, 0)}`;
   });
 
   afterEach(async () => {
@@ -236,8 +234,7 @@ describe("a connection the service drops", () => {
       requests.push(`${req.method} ${req.url}`);
       req.socket.destroy();
     });
-    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    url = `http://127.0.0.1:${await listen(server, 0)}`;
   });
 
   afterEach(async () => {

@@ -2,8 +2,8 @@ import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { listen } from "../../services/kit/http.ts";
 import type { LogEntry } from "../surgeon/support.ts";
 import { reply, sonarError, startFakeSonar, type FakeSonar, type FakeSonarQuery, type FakeSonarRequest } from "./fake-sonar.ts";
 import {
@@ -455,8 +455,7 @@ describe("a SonarQube connection that drops", () => {
       }
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ pullRequests: [] }));
     });
-    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-    const host = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const host = `http://127.0.0.1:${await listen(server, 0)}`;
     const logs: LogEntry[] = [];
     try {
       const client = createSonarClient(sonarConfig({ SONAR_HOST: host, SONAR_TOKEN: TOKEN }), {

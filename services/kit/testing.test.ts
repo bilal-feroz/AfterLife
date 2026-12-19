@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { listen } from "./http.ts";
 import { httpCaller, waitFor, type HttpCaller } from "./testing.ts";
 
 describe("waitFor", () => {
@@ -36,8 +36,7 @@ describe("httpCaller", () => {
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
       });
     });
-    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
-    caller = httpCaller(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+    caller = httpCaller(`http://127.0.0.1:${await listen(server, 0)}`);
   });
 
   afterEach(async () => {
