@@ -1,6 +1,12 @@
 // The inventory service's own database: stock per SKU and reservations keyed
-// by order. Reserving takes stock out of `available`; releasing puts it back,
-// so `available + reserved` always equals a SKU's `initial` stock.
+// by order. Reserving takes stock out of `available`; releasing puts it back;
+// a delivery adds the same units to `available` and to `initial`. So
+// `available + reserved` always equals a SKU's `initial` stock.
+//
+// Deliveries happen only under a RestockPolicy: before a reservation takes
+// stock, a SKU whose available stock is below the policy's mark gets one
+// delivery of the policy's units, in the reservation's transaction. Without a
+// policy there are none.
 
 import type { DatabaseSync } from "node:sqlite";
 import { newId, openServiceDb, readStatus, sqlList, textOrNull, type Row } from "../kit/db.ts";
@@ -35,9 +41,16 @@ export type NewReservation = {
   createdAt: string;
 };
 
+/** When a SKU gets a delivery, and of how much: `units` more whenever its available stock is below `below`. */
+export type RestockPolicy = { below: number; units: number };
+
+/** A delivery that landed: the SKU, how many units arrived, and its available stock after them. */
+export type Delivery = { sku: string; units: number; available: number };
+
+/** How a reservation went, with the delivery that came before it, if one did. */
 export type ReserveOutcome =
-  | { ok: true; reservation: Reservation }
-  | { ok: false; reason: "unknown_sku" | "out_of_stock" };
+  | { ok: true; reservation: Reservation; delivery?: Delivery }
+  | { ok: false; reason: "unknown_sku" | "out_of_stock"; delivery?: Delivery };
 
 export const DEFAULT_SEED: StockSeed = { "SKU-LAMP": 1000, "SKU-MUG": 1000, "SKU-CHAIR": 1000 };
 
@@ -120,10 +133,36 @@ export function listStock(db: DatabaseSync): Stock[] {
 }
 
 /**
- * Take `quantity` out of a SKU's available stock and record the reservation.
- * Run it inside a transaction so both land together.
+ * One delivery for `sku` when its available stock is below `policy.below`:
+ * `policy.units` more, added to both `available` and `initial`, so
+ * `available + reserved` still equals `initial`. Undefined when the stock is at
+ * or above the mark, or the SKU is unknown. Run it inside a transaction.
  */
-export function reserveStock(db: DatabaseSync, reservation: NewReservation): ReserveOutcome {
+export function deliverIfLow(db: DatabaseSync, sku: string, policy: RestockPolicy): Delivery | undefined {
+  const row = db
+    .prepare(
+      `UPDATE stock SET available = available + $units, initial = initial + $units
+       WHERE sku = $sku AND available < $below
+       RETURNING available`,
+    )
+    .get({ $sku: sku, $units: policy.units, $below: policy.below }) as Row | undefined;
+  return row === undefined ? undefined : { sku, units: policy.units, available: Number(row.available) };
+}
+
+/**
+ * Take `quantity` out of a SKU's available stock and record the reservation.
+ * With a `restock` policy, a SKU below its mark first gets a delivery
+ * (deliverIfLow), which the outcome carries; a reservation larger than the
+ * stock after it still fails with `out_of_stock`. Run it inside a transaction
+ * so everything lands together.
+ */
+export function reserveStock(db: DatabaseSync, reservation: NewReservation, restock?: RestockPolicy): ReserveOutcome {
+  const delivery = restock === undefined ? undefined : deliverIfLow(db, reservation.sku, restock);
+  const outcome = takeStock(db, reservation);
+  return delivery === undefined ? outcome : { ...outcome, delivery };
+}
+
+function takeStock(db: DatabaseSync, reservation: NewReservation): ReserveOutcome {
   const taken = db
     .prepare(
       "UPDATE stock SET available = available - $quantity WHERE sku = $sku AND available >= $quantity",
