@@ -1,0 +1,104 @@
+{
+  "night": "2026-12-18",
+  "pr": 17,
+  "job": "naive-omega",
+  "sessionId": "sess_995642928f55d379",
+  "sessionName": "surgeon-2026-12-18-naive-omega",
+  "branch": "night/2026-12-18/naive-omega",
+  "rounds": [
+    {
+      "round": 1,
+      "headSha": "944c338ff37a222699cf085734f04bd972ff3aa7",
+      "analysis": {
+        "status": "ANALYSED",
+        "pullRequest": {
+          "key": "17",
+          "branch": "night/2026-12-18/naive-omega",
+          "base": "main",
+          "qualityGateStatus": "OK",
+          "analysisDate": "2026-12-19T17:50:46+0000",
+          "commitSha": "944c338ff37a222699cf085734f04bd972ff3aa7"
+        },
+        "polls": 5
+      },
+      "findings": {
+        "qualityGate": {
+          "status": "OK",
+          "conditions": [
+            {
+              "metric": "new_reliability_rating",
+              "status": "OK",
+              "comparator": "GT",
+              "threshold": "1",
+              "actual": "1"
+            },
+            {
+              "metric": "new_security_rating",
+              "status": "OK",
+              "comparator": "GT",
+              "threshold": "1",
+              "actual": "1"
+            },
+            {
+              "metric": "new_maintainability_rating",
+              "status": "OK",
+              "comparator": "GT",
+              "threshold": "1",
+              "actual": "1"
+            },
+            {
+              "metric": "new_duplicated_lines_density",
+              "status": "OK",
+              "comparator": "GT",
+              "threshold": "3",
+              "actual": "0.0"
+            },
+            {
+              "metric": "new_security_hotspots_reviewed",
+              "status": "OK",
+              "comparator": "LT",
+              "threshold": "100",
+              "actual": "100.0"
+            }
+          ]
+        },
+        "issues": [],
+        "rules": {},
+        "redCells": [],
+        "measures": {
+          "reliability_rating": "1.0",
+          "new_violations": "0",
+          "new_reliability_rating": "1.0",
+          "security_rating": "1.0",
+          "new_security_rating": "1.0"
+        },
+        "ci": {
+          "status": "passed",
+          "headSha": "944c338ff37a222699cf085734f04bd972ff3aa7",
+          "checks": [
+            {
+              "name": "test",
+              "state": "SUCCESS",
+              "bucket": "pass",
+              "link": "https://github.com/bilal-feroz/AfterLife/actions/runs/50519705912/job/155882087255"
+            },
+            {
+              "name": "SonarCloud Code Analysis",
+              "state": "SUCCESS",
+              "bucket": "pass",
+              "link": "https://sonarcloud.io/dashboard?id=bilal-feroz_AfterLife&pullRequest=17"
+            }
+          ],
+          "blocking": [],
+          "summary": "CI passed (test, SonarCloud Code Analysis)"
+        }
+      },
+      "verdict": "green"
+    }
+  ],
+  "outcome": {
+    "status": "ready-for-human",
+    "round": 1,
+    "reason": "CI passed (test, SonarCloud Code Analysis), quality gate OK, crash matrix green, no blocking new issues; AFTERLIFE_MERGE=human leaves the merge to a person (label ready-for-human)"
+  }
+}

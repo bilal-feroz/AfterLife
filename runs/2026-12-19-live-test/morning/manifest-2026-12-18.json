@@ -1,0 +1,12 @@
+{
+  "night": "2026-12-18",
+  "generatedAt": "2026-12-19T17:43:00.474Z",
+  "counts": {
+    "RESUME": 0,
+    "SAFE_EXECUTE": 0,
+    "WAIT_RECHECK": 0,
+    "RECONCILE": 0,
+    "QUARANTINE": 0
+  },
+  "entries": []
+}

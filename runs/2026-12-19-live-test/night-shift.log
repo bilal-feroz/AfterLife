@@ -1,0 +1,27 @@
+23:12:55  night-shift  the night shift starts, live: the services, the traffic, the outage generator and the crew; each one's output goes to runs/<name>.log
+23:12:55  night-shift  waiting for the services to answer before starting the others
+23:13:00  chaos  the payment service is up, search lag 2 s (startup)
+23:13:00  night-shift  the night shift begins, live: 6 steps
+23:13:00  coroner  step 1 of 6, sweep: started
+23:13:00  coroner  swept the shop: no order is stuck
+23:13:00  resurrector  step 2 of 6, resurrect: started
+23:13:00  resurrector  resurrected 0 orders; skipped 0, failed 0, dead-lettered 0; $0.00 of duplicate charges avoided
+23:13:00  chaos-lab  step 3 of 6, probe: started
+23:14:06  chaos-lab  ran 21 crash cells: legacy red at 7 crash points, naive-omega red at 2 crash points, afterlife-omega green
+23:14:06  surgeon  step 4 of 6, operate: started
+23:16:26  chaos  outage: a legacy worker takes order ord_1_000015, to be SIGKILLed at before-done (plan 795dbf4c54f2); then the payment service goes down for 10 min
+23:16:26  chaos  the outage missed: the legacy worker on order ord_1_000015 exited (exit code 0) before the kill at before-done (plan 795dbf4c54f2): the worker found the order DONE, not PENDING, and left it alone
+23:16:26  chaos  the outage missed: order ord_1_000015 finished (DONE) before the kill at before-done (plan 795dbf4c54f2): the worker found the order DONE, not PENDING, and left it alone
+23:16:41  chaos  another legacy worker took order ord_1_000015 first; the outage tries order ord_1_000016 instead, attempt 2, to be SIGKILLed at before-done (plan 795dbf4c54f2)
+23:16:41  chaos  SIGKILLed legacy worker 13180 at before-done, mid-job on order ord_1_000016 (plan 795dbf4c54f2)
+23:16:41  chaos  order ord_1_000016 was picked by two legacy workers at once; the other one ended it DONE (plan 795dbf4c54f2)
+23:16:41  chaos  the payment service is down for 10 min (plan 795dbf4c54f2)
+23:20:38  surgeon  handed naive-omega (red at 2 crash points) to Tirion, who ended completed; opened pull request #17 from night/2026-12-18/naive-omega
+23:20:38  gatekeeper  step 5 of 6, gate: started
+23:23:10  gatekeeper  pull request #17 ready-for-human in round 1: CI passed (test, SonarCloud Code Analysis), quality gate OK, crash matrix green, no blocking new issues; AFTERLIFE_MERGE=human leaves the merge to a person (label ready-for-human)
+23:23:10  night-clerk  step 6 of 6, report: started
+23:23:10  night-clerk  wrote the Morning Report to morning\2026-12-18.md
+23:23:10  night-shift  the night shift is done: all 6 steps finished
+23:23:10  coroner  sweep-and-resurrect cycle: started
+23:23:10  coroner  swept the shop: no order is stuck
+23:23:10  resurrector  resurrected 0 orders; skipped 0, failed 0, dead-lettered 0; $0.00 of duplicate charges avoided

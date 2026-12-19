@@ -1,0 +1,3 @@
+(node:23752) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"at":"2026-12-19T17:42:55.628Z","event":"services_started","data_dir":"C:\\Users\\bilal\\Desktop\\AfterLife-live\\.afterlife\\services","services":{"payments":"http://127.0.0.1:4300","inventory":"http://127.0.0.1:4301","shipping":"http://127.0.0.1:4302","mail":"http://127.0.0.1:4303"}}
