@@ -22,6 +22,12 @@
 // `after-<step>`, the night prints `{"nightCrashpoint":"after-<step>","pid":N}`
 // once that step's checkpoint is on disk, and waits to be killed, in the style
 // of chaos/crashpoints.ts.
+//
+// A hold inside a step, for the pull-the-plug drill: with AFTERLIFE_NIGHT_HOLD_IN
+// set to a step's name, the night writes that step's `started` line, prints
+// `{"nightHold":"<step>","pid":N}` and waits to be killed, before the step does
+// any of its work. A step that is over in milliseconds can then still be killed
+// inside. Only the drill sets it, and only on the crew's first run.
 
 import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -65,6 +71,9 @@ export const NIGHT_CRASH_ENV = "AFTERLIFE_NIGHT_CRASH_AT";
 
 /** The crash points between steps: after every step but the last. */
 export const NIGHT_CRASH_POINTS: readonly string[] = NIGHT_STEPS.slice(0, -1).map((step) => `after-${step}`);
+
+/** The variable naming the step the night holds in, right after the step's `started` line. */
+export const NIGHT_HOLD_ENV = "AFTERLIFE_NIGHT_HOLD_IN";
 
 /** What every step returns: one line for the log, and the data the next steps read. */
 export type StepOutput = JsonObject & { summary: string };
@@ -188,13 +197,24 @@ export function endingOf(output: StepOutput): "skipped" | "finished" {
   return output.status === "skipped" ? "skipped" : "finished";
 }
 
-/** Run one step, logging its start, its end, or its failure (which it rethrows, so the night stops there). */
-export async function runStep(spec: StepSpec, ports: NightPorts, input: JsonObject, log: NightLog): Promise<StepOutput> {
+/**
+ * Run one step, logging its start, its end, or its failure (which it rethrows,
+ * so the night stops there). With AFTERLIFE_NIGHT_HOLD_IN naming the step, it
+ * holds right after the start line, before the step does any work (nightHold).
+ */
+export async function runStep(
+  spec: StepSpec,
+  ports: NightPorts,
+  input: JsonObject,
+  log: NightLog,
+  crash: CrashpointHooks = {},
+): Promise<StepOutput> {
   const role = roleOf(spec.id);
   const number = NIGHT_STEPS.indexOf(spec.id) + 1;
   const where = { step: number, of: STEP_COUNT, stepId: spec.id };
   log(role, `${spec.id}_started`, `step ${number} of ${STEP_COUNT}, ${spec.id}: started`, where);
   try {
+    await nightHold(spec.id, crash);
     const output = await spec.call(ports, input);
     log(role, `${spec.id}_${endingOf(output)}`, output.summary, { ...loggedDetails(output), ...where });
     return output;
@@ -205,14 +225,14 @@ export async function runStep(spec: StepSpec, ports: NightPorts, input: JsonObje
   }
 }
 
-/** One tool per step, named after it, calling its port. */
-export function nightTools(ports: NightPorts, log: NightLog): ToolDefinition[] {
+/** One tool per step, named after it, calling its port; `crash` is where a hold inside a step reads its plan. */
+export function nightTools(ports: NightPorts, log: NightLog, crash: CrashpointHooks = {}): ToolDefinition[] {
   return STEP_SPECS.map((spec) =>
     tool({
       name: spec.id,
       description: spec.description,
       inputSchema: spec.inputSchema,
-      execute: async (input: JsonObject): Promise<JsonObject> => runStep(spec, ports, input, log),
+      execute: async (input: JsonObject): Promise<JsonObject> => runStep(spec, ports, input, log, crash),
     }),
   );
 }
@@ -362,6 +382,59 @@ export async function nightCrashpoint(point: string, hooks: CrashpointHooks = {}
   await (hooks.hold ?? holdUntilKilled)();
 }
 
+// ---------------------------------------------------------------------------
+// A hold inside a step
+
+export type NightHoldMarker = { nightHold: NightStepId; pid: number };
+
+function isNightStepName(value: unknown): value is NightStepId {
+  return typeof value === "string" && (NIGHT_STEPS as readonly string[]).includes(value);
+}
+
+/** The step AFTERLIFE_NIGHT_HOLD_IN names, or undefined when it is unset or blank. Anything else is refused. */
+export function readNightHoldStep(env: Env): NightStepId | undefined {
+  const raw = env[NIGHT_HOLD_ENV]?.trim();
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+  if (!isNightStepName(raw)) {
+    throw new RangeError(`${NIGHT_HOLD_ENV} must be one of ${NIGHT_STEPS.join(", ")}, got ${raw}`);
+  }
+  return raw;
+}
+
+/** The hold's marker line for `step`: one JSON object, newline-terminated. */
+export function nightHoldLine(step: NightStepId, pid: number): string {
+  return `${JSON.stringify({ nightHold: step, pid })}\n`;
+}
+
+/** The hold's marker on `line`, or undefined when the line is anything else, such as a log line. */
+export function parseNightHold(line: string): NightHoldMarker | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { nightHold: step, pid } = value;
+  return isNightStepName(step) && typeof pid === "number" ? { nightHold: step, pid } : undefined;
+}
+
+/**
+ * A no-op unless AFTERLIFE_NIGHT_HOLD_IN names `step`. Then it prints the
+ * hold's marker line and waits to be killed; the step has done none of its work.
+ */
+export async function nightHold(step: NightStepId, hooks: CrashpointHooks = {}): Promise<void> {
+  if (readNightHoldStep(hooks.env ?? process.env) !== step) {
+    return;
+  }
+  (hooks.write ?? writeStdout)(nightHoldLine(step, hooks.pid ?? process.pid));
+  await (hooks.hold ?? holdUntilKilled)();
+}
+
 /** The onEvent handler: save every checkpoint before the runner goes on, then pass the crash point after its step. */
 export function checkpointSaver(
   paths: NightPaths,
@@ -412,7 +485,7 @@ export type NightResult = {
 
 function createRunner(ports: NightPorts, log: NightLog, paths: NightPaths, crash: CrashpointHooks): AgentWorkflowRunner {
   const tools = new ToolRegistry();
-  for (const definition of nightTools(ports, log)) {
+  for (const definition of nightTools(ports, log, crash)) {
     tools.register(definition);
   }
   const runtime = new OmegaRuntime({
@@ -482,6 +555,7 @@ export async function runNight(options: RunNightOptions): Promise<NightResult> {
   const crash = options.crash ?? {};
   // Read before anything runs, so a typo stops the night at once.
   readNightCrashPoint(crash.env ?? process.env);
+  readNightHoldStep(crash.env ?? process.env);
   const paths = nightPaths(options.root, night);
   const log = nightLog({ night, dir: options.runsDir ?? join(options.root, RUNS_DIR), now, timeZone: options.timeZone });
   const checkpoint = await readCheckpoint(paths.checkpoint);

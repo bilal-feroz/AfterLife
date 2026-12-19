@@ -16,13 +16,18 @@ import {
   loggedDetails,
   NIGHT_CRASH_ENV,
   NIGHT_CRASH_POINTS,
+  NIGHT_HOLD_ENV,
   nightCrashpoint,
+  nightHold,
+  nightHoldLine,
   nightMarkerLine,
   nightPaths,
   nightWorkflow,
+  parseNightHold,
   parseNightMarker,
   readCheckpoint,
   readNightCrashPoint,
+  readNightHoldStep,
   resumeMessage,
   resumePoint,
   runFailure,
@@ -385,6 +390,87 @@ describe("runNight", () => {
     );
     assert.equal(calls.length, 0);
   });
+
+  it("holds inside the step AFTERLIFE_NIGHT_HOLD_IN names: its started line is written, then the marker, before any of its work", async () => {
+    const calls: Call[] = [];
+    const seen: { written: string; calls: string[]; lastEvent: string | undefined }[] = [];
+    let holds = 0;
+    const crash = {
+      env: { [NIGHT_HOLD_ENV]: "report" },
+      pid: 42,
+      write: (text: string) => {
+        seen.push({ written: text, calls: calls.map((call) => call.step), lastEvent: readRecords(root).at(-1)?.event });
+      },
+      hold: async () => {
+        holds += 1;
+      },
+    };
+    const result = await runNight({ root, night: NIGHT, ports: recordingPorts(calls), now, crash });
+    assert.equal(result.status, "finished", "a hold that lets go lets the step run");
+    assert.deepEqual(seen, [
+      {
+        written: '{"nightHold":"report","pid":42}\n',
+        calls: ["sweep", "resurrect", "probe", "operate", "gate"],
+        lastEvent: "report_started",
+      },
+    ]);
+    assert.equal(holds, 1);
+    assert.deepEqual(
+      calls.map((call) => call.step),
+      [...NIGHT_STEPS],
+    );
+  });
+
+  it("holds nowhere without AFTERLIFE_NIGHT_HOLD_IN, and refuses a step the night does not have before running anything", async () => {
+    const written: string[] = [];
+    const calls: Call[] = [];
+    const hooks = { env: {}, write: (text: string) => written.push(text), hold: async () => {} };
+    assert.equal((await runNight({ root, night: NIGHT, ports: recordingPorts(calls), now, crash: hooks })).status, "finished");
+    assert.equal(written.length, 0);
+    assert.equal(calls.length, NIGHT_STEPS.length);
+
+    const refused: Call[] = [];
+    await assert.rejects(
+      runNight({ root: join(root, "other"), night: NIGHT, ports: recordingPorts(refused), crash: { env: { [NIGHT_HOLD_ENV]: "lunch" } } }),
+      /AFTERLIFE_NIGHT_HOLD_IN must be one of sweep, resurrect, probe, operate, gate, report, got lunch/,
+    );
+    assert.equal(refused.length, 0);
+  });
+});
+
+describe("the hold inside a step", () => {
+  it("reads the step to hold in, and refuses anything else", () => {
+    assert.equal(readNightHoldStep({}), undefined);
+    assert.equal(readNightHoldStep({ [NIGHT_HOLD_ENV]: " " }), undefined);
+    assert.equal(readNightHoldStep({ [NIGHT_HOLD_ENV]: " sweep " }), "sweep");
+    assert.throws(() => readNightHoldStep({ [NIGHT_HOLD_ENV]: "after-sweep" }), RangeError);
+  });
+
+  it("prints its marker and waits only in the step it names", async () => {
+    const written: string[] = [];
+    let holds = 0;
+    const hooks = {
+      env: { [NIGHT_HOLD_ENV]: "resurrect" },
+      pid: 7,
+      write: (text: string) => written.push(text),
+      hold: async () => {
+        holds += 1;
+      },
+    };
+    await nightHold("sweep", hooks);
+    assert.equal(written.length, 0);
+    await nightHold("resurrect", hooks);
+    assert.deepEqual(written, ['{"nightHold":"resurrect","pid":7}\n']);
+    assert.equal(holds, 1);
+    assert.equal(nightHoldLine("gate", 9), '{"nightHold":"gate","pid":9}\n');
+    assert.deepEqual(parseNightHold(written[0].trim()), { nightHold: "resurrect", pid: 7 });
+    assert.equal(parseNightHold('{"nightHold":"lunch","pid":1}'), undefined);
+    assert.equal(parseNightHold('{"nightHold":"report"}'), undefined);
+    assert.equal(parseNightHold('{"nightCrashpoint":"after-sweep","pid":1}'), undefined);
+    assert.equal(parseNightHold("[1]"), undefined);
+    assert.equal(parseNightHold("not json"), undefined);
+    assert.equal(parseNightMarker('{"nightHold":"report","pid":1}'), undefined, "a hold is not a crash point between steps");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -412,14 +498,32 @@ process.stdout.write(JSON.stringify({ result }) + "\\n");
 
 type ChildRun = { killedAt?: string; lines: string[]; code: number | null };
 
-/** Run the night in a child; with `crashAt`, SIGKILL it as soon as it prints that crash point's marker. */
-function runChild(script: string, root: string, crashAt?: string): Promise<ChildRun> {
+/** Where to kill the child: at a crash point between steps, or held inside a step. */
+type ChildKill = { crashAt?: string; holdIn?: string };
+
+/** The marker on `line` that says the child is where `kill` wants it: `after-<step>`, or `in-<step>` for a hold. */
+function killPointOf(line: string, kill: ChildKill): string | undefined {
+  const crash = parseNightMarker(line);
+  if (crash !== undefined && crash.nightCrashpoint === kill.crashAt) {
+    return crash.nightCrashpoint;
+  }
+  const hold = parseNightHold(line);
+  return hold !== undefined && hold.nightHold === kill.holdIn ? `in-${hold.nightHold}` : undefined;
+}
+
+/** Run the night in a child; with a crash point or a hold, SIGKILL it as soon as it prints that marker. */
+function runChild(script: string, root: string, kill: ChildKill = {}): Promise<ChildRun> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   delete env[NIGHT_CRASH_ENV];
-  if (crashAt !== undefined) {
-    env[NIGHT_CRASH_ENV] = crashAt;
+  delete env[NIGHT_HOLD_ENV];
+  if (kill.crashAt !== undefined) {
+    env[NIGHT_CRASH_ENV] = kill.crashAt;
   }
+  if (kill.holdIn !== undefined) {
+    env[NIGHT_HOLD_ENV] = kill.holdIn;
+  }
+  const target = kill.crashAt ?? (kill.holdIn === undefined ? undefined : `in-${kill.holdIn}`);
   const child = spawn(process.execPath, [script, root, NIGHT], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   const lines: string[] = [];
   let stderr = "";
@@ -429,22 +533,22 @@ function runChild(script: string, root: string, crashAt?: string): Promise<Child
   });
   createInterface({ input: child.stdout }).on("line", (line) => {
     lines.push(line);
-    const marker = parseNightMarker(line);
-    if (marker !== undefined && marker.nightCrashpoint === crashAt) {
-      killedAt = marker.nightCrashpoint;
+    const point = killPointOf(line, kill);
+    if (point !== undefined) {
+      killedAt = point;
       child.kill("SIGKILL");
     }
   });
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
-      reject(new Error(`the night did not ${crashAt === undefined ? "finish" : `reach ${crashAt}`} in time: ${stderr}`));
+      reject(new Error(`the night did not ${target === undefined ? "finish" : `reach ${target}`} in time: ${stderr}`));
     }, 120_000);
     child.once("error", reject);
     child.once("close", (code) => {
       clearTimeout(timer);
-      if (crashAt !== undefined && killedAt === undefined) {
-        reject(new Error(`the night exited with ${code} before ${crashAt}: ${stderr}`));
+      if (target !== undefined && killedAt === undefined) {
+        reject(new Error(`the night exited with ${code} before ${target}: ${stderr}`));
         return;
       }
       resolve({ killedAt, lines, code });
@@ -467,7 +571,7 @@ describe("a night killed with SIGKILL between every pair of steps", () => {
     const state = join(root, "crew");
 
     for (const point of NIGHT_CRASH_POINTS) {
-      const run = await runChild(script, state, point);
+      const run = await runChild(script, state, { crashAt: point });
       assert.equal(run.killedAt, point);
     }
     const last = await runChild(script, state);
@@ -506,5 +610,39 @@ describe("a night killed with SIGKILL between every pair of steps", () => {
     const again = await runChild(script, state);
     assert.ok(again.lines.some((line) => line.includes('"status":"already-finished"')));
     assert.equal(readFileSync(join(state, "ran.jsonl"), "utf8").split("\n").filter((line) => line !== "").length, NIGHT_STEPS.length);
+  });
+
+  it("held inside each step in turn and killed there, runs that step again and no step twice", async () => {
+    const script = join(root, "night-child.mjs");
+    writeFileSync(script, CHILD_SCRIPT);
+    const state = join(root, "crew");
+    const ranSteps = (): string[] =>
+      existsSync(join(state, "ran.jsonl"))
+        ? readFileSync(join(state, "ran.jsonl"), "utf8")
+            .split("\n")
+            .filter((line) => line !== "")
+            .map((line) => (JSON.parse(line) as { step: string }).step)
+        : [];
+
+    for (const [index, step] of NIGHT_STEPS.entries()) {
+      const run = await runChild(script, state, { holdIn: step });
+      assert.equal(run.killedAt, `in-${step}`);
+      assert.deepEqual(ranSteps(), NIGHT_STEPS.slice(0, index), `${step} was killed before it did any of its work`);
+      assert.equal(readRecords(state).at(-1)?.event, `${step}_started`, `${step}'s started line is on disk`);
+    }
+    const last = await runChild(script, state);
+    assert.equal(last.code, 0);
+    assert.deepEqual(ranSteps(), [...NIGHT_STEPS], "every step ran exactly once");
+
+    const records = readRecords(state);
+    for (const step of NIGHT_STEPS) {
+      const lines = (kind: string): number => records.filter((record) => record.event === `${step}_${kind}`).length;
+      assert.deepEqual([lines("started"), lines("finished")], [2, 1], `${step} started twice and finished once`);
+    }
+    assert.deepEqual(
+      records.filter((record) => record.event === "night_resumed").map((record) => record.message),
+      [1, 2, 3, 4, 5, 6].map((step) => `picked up again from step ${step} of 6`),
+    );
+    assert.equal(records.at(-1)?.event, "night_finished");
   });
 });
