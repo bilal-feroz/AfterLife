@@ -19,6 +19,7 @@ import {
   childEnv,
   heldReplyFor,
   heldTokens,
+  parseOutcomeLine,
   releaseHeld,
   runToCrashPoint,
   runWithCrash,
@@ -195,6 +196,33 @@ describe("runToCrashPoint", () => {
     assert.equal(result.killed, false);
     assert.deepEqual(result.exit, { code: 3, signal: null });
     assert.match(result.stderr, /gave up/);
+    assert.equal(result.outcome, undefined, "it printed no outcome line");
+  });
+
+  it("keeps the last outcome line of a job that finished its order before its crash point, with the job's error", async () => {
+    const said = [
+      { service: "legacy-worker", event: "order_finished", order_id: "ord_0", status: "DONE" },
+      { service: "legacy-worker", event: "something_else" },
+      { service: "legacy-worker", event: "order_finished", order_id: "ord_1", status: "FAILED", error: "fetch failed" },
+    ];
+    const print = said.map((line) => `console.log(${JSON.stringify(JSON.stringify(line))});`).join(" ");
+    const result = await runToCrashPoint({
+      command: { args: ["-e", print], env: {} },
+      plan: planAt("after-charge"),
+      services: NOWHERE,
+      timeoutMs: 10_000,
+    });
+    assert.equal(result.killed, false);
+    assert.deepEqual(result.outcome, { event: "order_finished", status: "FAILED", error: "fetch failed" });
+  });
+
+  it("reads an outcome line, and nothing from any other line", () => {
+    assert.deepEqual(parseOutcomeLine('{"event":"order_finished","order_id":"o","status":"DONE"}'), { event: "order_finished", status: "DONE" });
+    assert.deepEqual(parseOutcomeLine('{"event":"order_skipped","order_id":"o","status":null}'), { event: "order_skipped", status: null });
+    assert.deepEqual(parseOutcomeLine('{"event":"order_finished","status":"FAILED","error":""}'), { event: "order_finished", status: "FAILED" });
+    for (const line of ['{"event":"order_placed"}', '{"crashpoint":"after-charge","pid":1}', "[1]", "null", "Warning: x"]) {
+      assert.equal(parseOutcomeLine(line), undefined, line);
+    }
   });
 
   it("kills a job that never gets there, and throws", async () => {

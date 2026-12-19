@@ -81,6 +81,12 @@ export type CrashPointRun = {
   timeoutMs?: number;
 };
 
+/** The events a job logs when it is done with its order: it finished it, or found it taken and left it alone. */
+export const JOB_OUTCOME_EVENTS: readonly string[] = ["order_finished", "order_skipped"];
+
+/** A job's own line about how it was done with its order, such as the legacy worker's `order_finished`. */
+export type JobOutcomeLine = { event: string; status: string | null; error?: string };
+
 /** How a job run to its crash point ended. */
 export type CrashPointKill = {
   /** Whether the job reached the crash point and was killed there; false when it exited first. */
@@ -89,6 +95,8 @@ export type CrashPointKill = {
   pid: number | undefined;
   /** The end of what the job wrote to stderr. */
   stderr: string;
+  /** The job's last outcome line on stdout, when it printed one: why it ended before the crash point. */
+  outcome?: JobOutcomeLine;
 };
 
 export type CrashRun = {
@@ -115,6 +123,8 @@ type RunningJob = {
   /** Resolves when the job prints the marker for the plan's point. */
   marker: Promise<void>;
   stderr: () => string;
+  /** The last outcome line the job printed so far. */
+  outcome: () => JobOutcomeLine | undefined;
 };
 
 // ---------------------------------------------------------------------------
@@ -173,16 +183,46 @@ function exitOf(child: ChildProcess): Promise<ChildExit> {
   });
 }
 
-/** Resolves when `stdout` prints the marker for `point` from process `pid`. Reads every line, so the job never blocks on a full pipe. */
-function markerSeen(stdout: Readable, point: string, pid: number | undefined): Promise<void> {
-  return new Promise((resolveSeen) => {
+/** The outcome line on `line` (see JOB_OUTCOME_EVENTS), or undefined for any other line. */
+export function parseOutcomeLine(line: string): JobOutcomeLine | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const { event, status, error } = value as LogEntry;
+  if (typeof event !== "string" || !JOB_OUTCOME_EVENTS.includes(event)) {
+    return undefined;
+  }
+  const outcome: JobOutcomeLine = { event, status: typeof status === "string" ? status : null };
+  return typeof error === "string" && error !== "" ? { ...outcome, error } : outcome;
+}
+
+/**
+ * Reads every line of `stdout`, so the job never blocks on a full pipe: the
+ * marker resolves when it prints the marker for `point` from process `pid`,
+ * and `outcome` is its last outcome line so far.
+ */
+function watchStdout(
+  stdout: Readable,
+  point: string,
+  pid: number | undefined,
+): { marker: Promise<void>; outcome: () => JobOutcomeLine | undefined } {
+  let outcome: JobOutcomeLine | undefined;
+  const marker = new Promise<void>((resolveSeen) => {
     createInterface({ input: stdout, crlfDelay: Infinity }).on("line", (line) => {
-      const marker = parseMarker(line);
-      if (marker?.crashpoint === point && marker.pid === pid) {
+      const seen = parseMarker(line);
+      if (seen?.crashpoint === point && seen.pid === pid) {
         resolveSeen();
       }
+      outcome = parseOutcomeLine(line) ?? outcome;
     });
   });
+  return { marker, outcome: () => outcome };
 }
 
 /** The last STDERR_TAIL_CHARS characters `stream` produced. */
@@ -201,11 +241,13 @@ function startJob(command: JobCommand, plan: CrashPlan): RunningJob {
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
+  const stdout = watchStdout(child.stdout, plan.point, child.pid);
   return {
     child,
     exited: exitOf(child),
-    marker: markerSeen(child.stdout, plan.point, child.pid),
+    marker: stdout.marker,
     stderr: tailOf(child.stderr),
+    outcome: stdout.outcome,
   };
 }
 
@@ -284,7 +326,8 @@ export async function runToCrashPoint(run: CrashPointRun): Promise<CrashPointKil
   const held = heldReplyFor(run.plan, run.services);
   const job = startJob(run.command, run.plan);
   const { killed, exit } = await killAtCrashPoint(job, held, run.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  return { killed, exit, pid: job.child.pid, stderr: job.stderr() };
+  const outcome = job.outcome();
+  return { killed, exit, pid: job.child.pid, stderr: job.stderr(), ...(outcome === undefined ? {} : { outcome }) };
 }
 
 // ---------------------------------------------------------------------------
