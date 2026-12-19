@@ -22,6 +22,7 @@ import {
   chaosLineHandler,
   chaosRouter,
   checkServicePorts,
+  childEnv,
   childLogPath,
   DEFAULT_RESTART_CAP_MS,
   DEFAULT_RESTART_MS,
@@ -35,6 +36,7 @@ import {
   isStderrNoise,
   HEALTHY_AFTER_MS,
   killProcessTree,
+  NIGHT_RESTOCK_BELOW,
   nightShiftChildren,
   nightShiftConfigFromEnv,
   nightShiftLog,
@@ -56,6 +58,7 @@ import {
   stillWaitingMessage,
   tryBind,
   WINDOWS_EXCLUDED_PORTS_COMMAND,
+  withNightRestock,
   type ChildSpec,
   type RestartPolicy,
   type ShiftLog,
@@ -250,6 +253,35 @@ describe("night-shift's settings", () => {
       outage: join(config.runsDir, "outage.log"),
       crew: join(config.runsDir, "crew.log"),
     });
+    assert.deepEqual(line.restock, { below: 100, units: 1000 });
+  });
+
+  it("turns the warehouse's deliveries on at 100 for every child when its own environment does not set them, and keeps an explicit value", () => {
+    const config = nightShiftConfigFromEnv({}, ROOT);
+    assert.equal(NIGHT_RESTOCK_BELOW, 100);
+    assert.equal(childEnv({}, config).INVENTORY_RESTOCK_BELOW, "100");
+    assert.equal(childEnv({ INVENTORY_RESTOCK_BELOW: "250" }, config).INVENTORY_RESTOCK_BELOW, "250");
+    assert.equal(childEnv({ INVENTORY_RESTOCK_BELOW: "" }, config).INVENTORY_RESTOCK_BELOW, "", "a blank value, which turns deliveries off, is kept");
+    assert.equal(childEnv({ INVENTORY_DELIVERY_UNITS: "40" }, config).INVENTORY_DELIVERY_UNITS, "40");
+    for (const child of nightShiftChildren(config, {}, () => undefined)) {
+      assert.equal(child.env.INVENTORY_RESTOCK_BELOW, "100", child.name);
+    }
+    const own = { INVENTORY_RESTOCK_BELOW: "7" };
+    assert.equal(withNightRestock(own), own, "an environment that sets it is passed through as it is");
+    assert.deepEqual(withNightRestock({ A: "1" }), { A: "1", INVENTORY_RESTOCK_BELOW: "100" });
+  });
+
+  it("checks the deliveries the services will get before it starts anything", () => {
+    assert.deepEqual(nightShiftConfigFromEnv({}, ROOT).restock, { below: 100, units: 1000 });
+    assert.deepEqual(
+      nightShiftConfigFromEnv({ INVENTORY_RESTOCK_BELOW: "250", INVENTORY_DELIVERY_UNITS: "40" }, ROOT).restock,
+      { below: 250, units: 40 },
+    );
+    assert.equal(nightShiftConfigFromEnv({ INVENTORY_RESTOCK_BELOW: " " }, ROOT).restock, undefined);
+    assert.throws(() => nightShiftConfigFromEnv({ INVENTORY_RESTOCK_BELOW: "0" }, ROOT), /INVENTORY_RESTOCK_BELOW must be a positive integer, got 0/);
+    assert.throws(() => nightShiftConfigFromEnv({ INVENTORY_DELIVERY_UNITS: "-3" }, ROOT), /INVENTORY_DELIVERY_UNITS must be a positive integer, got -3/);
+    const off = nightShiftConfigFromEnv({ INVENTORY_RESTOCK_BELOW: " " }, ROOT);
+    assert.equal(startedLine(off, []).restock, null);
   });
 });
 
