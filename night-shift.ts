@@ -38,7 +38,11 @@
 // order when another worker took the last one first, what became of each
 // order, the payment trouble, and every failure) also go to the night's log,
 // with role chaos, a readable message, and the order id, plan hash and crash
-// point in the details.
+// point in the details. The crew's scheduler's `night_skipped` line, logged
+// once when NIGHT_CATCH_UP=off skips the night whose window had begun before
+// the shift started, goes there too, with role scheduler, so a reader of the
+// log sees why no night ran at the start. Night-shift passes NIGHT_CATCH_UP to
+// the crew as it is (it only checks it), with no default of its own.
 //
 // Night-shift's own lines and the chaos lines name the night their time
 // belongs to (crew/night-window.ts, by NIGHT_AT), so the Morning Report of a
@@ -65,11 +69,12 @@ import { shopEnv } from "./chaos/jobs.ts";
 import { requirePositiveInteger, systemLoopClock, type LoopClock } from "./chaos/loop.ts";
 import { OUTAGE_NAME } from "./chaos/outage.ts";
 import { NIGHT_SHIFT_ROLE } from "./crew/agents.ts";
-import { afterlifeTimeZone } from "./crew/clerk/time.ts";
+import { afterlifeTimeZone, clockTime as zonedClockTime } from "./crew/clerk/time.ts";
 import { modeOf, type NightMode } from "./crew/keyless.ts";
 import { nightLog, nightLogPaths, RUNS_DIR } from "./crew/log.ts";
 import { NIGHT_CRASH_ENV, NIGHT_HOLD_ENV } from "./crew/night.ts";
 import { nightAtMsFromEnv, requireNightOfTime } from "./crew/night-window.ts";
+import { catchUpWord, NIGHT_SKIPPED_EVENT, readNightCatchUp, SCHEDULER_NAME } from "./crew/scheduler.ts";
 import { execCommand, type Exec } from "./crew/surgeon/exec.ts";
 import {
   errorMessage,
@@ -176,6 +181,8 @@ export type NightShiftConfig = {
   nightAtMs: number;
   /** The warehouse's deliveries, as the services get them (withNightRestock); undefined when turned off with a blank value. */
   restock: RestockPolicy | undefined;
+  /** NIGHT_CATCH_UP as the crew's scheduler will read it: checked here, passed on as it is. */
+  catchUp: boolean;
   policy: RestartPolicy;
   graceMs: number;
 };
@@ -275,6 +282,7 @@ export function withNightRestock(env: Env): Env {
  * once), SHOP_DB, SERVICES_BASE_PORT, SERVICES_DATA_DIR, AFTERLIFE_TZ,
  * NIGHT_AT, INVENTORY_RESTOCK_BELOW and INVENTORY_DELIVERY_UNITS (checked here
  * too, as the services will read them, with withNightRestock's default),
+ * NIGHT_CATCH_UP (checked here too, as the crew's scheduler will read it),
  * NIGHT_SHIFT_RESTART_MS, NIGHT_SHIFT_RESTART_CAP_MS and
  * NIGHT_SHIFT_STOP_GRACE_MS. Relative paths are taken from `root`.
  */
@@ -291,6 +299,7 @@ export function nightShiftConfigFromEnv(env: Env, root: string): NightShiftConfi
     timeZone: afterlifeTimeZone(env),
     nightAtMs: nightAtMsFromEnv(env),
     restock: restockPolicyFromEnv(withNightRestock(env)),
+    catchUp: readNightCatchUp(env),
     policy: restartPolicyFromEnv(env),
     graceMs: readInteger(env, STOP_GRACE_ENV, DEFAULT_STOP_GRACE_MS),
   };
@@ -322,9 +331,15 @@ export function childLogPath(runsDir: string, name: string): string {
 /**
  * The four children, in the order they start: the services (ready once all
  * four answer, and the others wait for that), the traffic, the outage
- * generator (whose stdout lines go to `onChaosLine`) and the crew's scheduler.
+ * generator (whose stdout lines go to `onChaosLine`) and the crew's scheduler
+ * (whose stdout lines go to `onCrewLine`, when it is given).
  */
-export function nightShiftChildren(config: NightShiftConfig, env: Env, onChaosLine: (line: string) => void): ChildSpec[] {
+export function nightShiftChildren(
+  config: NightShiftConfig,
+  env: Env,
+  onChaosLine: (line: string) => void,
+  onCrewLine?: (line: string) => void,
+): ChildSpec[] {
   const shared = childEnv(env, config);
   const child = (name: string, label: string, script: string, extra: Partial<ChildSpec> = {}): ChildSpec => ({
     name,
@@ -340,7 +355,7 @@ export function nightShiftChildren(config: NightShiftConfig, env: Env, onChaosLi
     }),
     child("traffic", "the traffic", join("chaos", "traffic.ts")),
     child("outage", "the outage generator", join("chaos", "outage.ts"), { onLine: onChaosLine }),
-    child("crew", "the crew", join("crew", "scheduler.ts")),
+    child("crew", "the crew", join("crew", "scheduler.ts"), onCrewLine === undefined ? {} : { onLine: onCrewLine }),
   ];
 }
 
@@ -616,6 +631,69 @@ export function chaosLineHandler(shift: ShiftLog, route: (entry: LogEntry) => Ch
     const routed = entry === undefined ? undefined : route(entry);
     if (routed !== undefined) {
       shift(CHAOS_ROLE, routed.event, routed.message, routed.details);
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The crew's scheduler's lines in the night's log
+
+/** The role the crew's scheduler's lines take in the night's log. */
+export const SCHEDULER_ROLE = SCHEDULER_NAME;
+
+/** One of the scheduler's lines as the night's log gets it. */
+export type CrewLine = { event: string; message: string; details: Record<string, unknown> };
+
+/** `fields` without the ones that are not set. */
+function definedOnly(fields: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+}
+
+/**
+ * The scheduler's `night_skipped` line as the night's log gets it, its next
+ * night's time read in `timeZone`:
+ *
+ *   the night of 2026-12-19 is skipped: its window had begun before the shift
+ *   started (NIGHT_CATCH_UP=off); the next night runs at 06:15 IST
+ *
+ * The skipped night goes into the details as `skipped_night`, never as
+ * `night`, which names the night the log line itself belongs to.
+ */
+export function skippedNightLine(entry: LogEntry, timeZone: string): CrewLine {
+  const night = textOf(entry.night);
+  const catchUp = textOf(entry.night_catch_up) ?? catchUpWord(false);
+  const nextAt = textOf(entry.next_night_at);
+  const when = nextAt === undefined ? "at the next NIGHT_AT" : `at ${zonedClockTime(nextAt, timeZone)}`;
+  const message = `the night of ${night ?? "(night unknown)"} is skipped: its window had begun before the shift started (NIGHT_CATCH_UP=${catchUp}); the next night runs ${when}`;
+  const details = definedOnly({
+    source: SCHEDULER_NAME,
+    skipped_night: night,
+    night_catch_up: catchUp,
+    next_night: textOf(entry.next_night),
+    next_night_at: nextAt,
+    first_run_at: textOf(entry.first_run_at),
+  });
+  return { event: NIGHT_SKIPPED_EVENT, message, details };
+}
+
+/**
+ * Turns the crew's stdout entries into the night's log lines: the scheduler's
+ * `night_skipped` (skippedNightLine); undefined for anything else, the crew's
+ * own steps included, which write to the night's log themselves.
+ */
+export function crewRouter(timeZone: string): (entry: LogEntry) => CrewLine | undefined {
+  return (entry) =>
+    entry.service === SCHEDULER_NAME && entry.event === NIGHT_SKIPPED_EVENT ? skippedNightLine(entry, timeZone) : undefined;
+}
+
+/** Hands each stdout line of the crew that crewRouter routes to the night's log, with role scheduler. */
+export function crewLineHandler(shift: ShiftLog, timeZone: string): (line: string) => void {
+  const route = crewRouter(timeZone);
+  return (line) => {
+    const entry = parseJsonLine(line);
+    const routed = entry === undefined ? undefined : route(entry);
+    if (routed !== undefined) {
+      shift(SCHEDULER_ROLE, routed.event, routed.message, routed.details);
     }
   };
 }
@@ -1080,7 +1158,7 @@ export async function runNightShift(options: NightShiftOptions): Promise<NightSh
 // ---------------------------------------------------------------------------
 // The script
 
-/** Night-shift's first JSON line: how the crew runs, where every log is, and the warehouse's deliveries (null when off). */
+/** Night-shift's first JSON line: how the crew runs, where every log is, the warehouse's deliveries (null when off) and NIGHT_CATCH_UP. */
 export function startedLine(config: NightShiftConfig, children: readonly ChildSpec[]): LogEntry {
   const paths = nightLogPaths(config.runsDir);
   return ownLine("night_shift_started", {
@@ -1091,6 +1169,7 @@ export function startedLine(config: NightShiftConfig, children: readonly ChildSp
     shop_db: config.shopDb,
     services: config.urls,
     restock: config.restock ?? null,
+    night_catch_up: catchUpWord(config.catchUp),
   });
 }
 
@@ -1112,7 +1191,7 @@ async function main(): Promise<void> {
     return;
   }
   const shift = nightShiftLog(config.runsDir, config.timeZone, config.nightAtMs);
-  const children = nightShiftChildren(config, env, chaosLineHandler(shift));
+  const children = nightShiftChildren(config, env, chaosLineHandler(shift), crewLineHandler(shift, config.timeZone));
   const stop = new AbortController();
   const force = new AbortController();
   const onSignal = (): void => {
