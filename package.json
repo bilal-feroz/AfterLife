@@ -10,7 +10,7 @@
   },
   "scripts": {
     "pretest": "node -e \"require('node:fs').mkdirSync('coverage', { recursive: true })\"",
-    "test": "node --test --test-timeout=300000 --experimental-test-coverage --test-coverage-include=\"**/*.ts\" --test-coverage-exclude=\"**/*.test.ts\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"**/*.test.ts\"",
+    "test": "node --test --test-timeout=300000 --test-concurrency=4 --experimental-test-coverage --test-coverage-include=\"**/*.ts\" --test-coverage-exclude=\"**/*.test.ts\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \"**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
