@@ -1,0 +1,14 @@
+{
+  "resurrected": 0,
+  "byClass": {},
+  "skipped": 0,
+  "failed": 0,
+  "deadLettered": 0,
+  "moneyProtectedCents": 0,
+  "orders": {
+    "resurrected": [],
+    "skipped": [],
+    "failed": [],
+    "deadLettered": []
+  }
+}
