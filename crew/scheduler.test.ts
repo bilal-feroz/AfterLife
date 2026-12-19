@@ -8,35 +8,50 @@ import type { LogEntry } from "../services/kit/http.ts";
 import { nightPaths } from "./night.ts";
 import {
   byInstant,
+  catchUpWord,
   crewRunners,
   DAY_MS,
   DEFAULT_SWEEP_EVERY_MS,
   DEFAULT_TICK_MS,
   fileSchedulerStore,
+  firstRunOf,
+  isFirstRun,
   KEEP_TASKS_MS,
   lastQueuedAt,
   MAX_TASK_ATTEMPTS,
   NIGHT_SCHEDULE_ID,
+  NIGHT_SKIPPED_EVENT,
   nightOfPlan,
+  nightSkippedEntry,
   parseNightAt,
   pruneTasks,
+  readNightCatchUp,
   runScheduler,
   schedulerConfigFromEnv,
   schedulerQueue,
   schedulerStatePath,
   schedulesAt,
+  skipsWindowNight,
   SWEEP_SCHEDULE_ID,
   tick,
   windowStart,
   type ScheduledTask,
   type SchedulerConfig,
+  type SchedulerContext,
   type SchedulerRunners,
   type SchedulerState,
   type SchedulerStore,
 } from "./scheduler.ts";
 
 const MINUTE = 60_000;
-const CONFIG: SchedulerConfig = { sweepEveryMs: 25 * MINUTE, tickMs: 10 * MINUTE, nightAtMs: parseNightAt("02:00") };
+const CONFIG: SchedulerConfig = {
+  sweepEveryMs: 25 * MINUTE,
+  tickMs: 10 * MINUTE,
+  nightAtMs: parseNightAt("02:00"),
+  catchUp: true,
+};
+/** NIGHT_CATCH_UP=off: a fresh scheduler skips the night of the window it starts in. */
+const OFF: SchedulerConfig = { ...CONFIG, catchUp: false };
 
 function memoryStore(initial: SchedulerState = { tasks: [] }): SchedulerStore & { state(): SchedulerState } {
   let state = structuredClone(initial);
@@ -66,6 +81,26 @@ function recordingRunners(calls: string[], failNights = 0): SchedulerRunners {
   };
 }
 
+/** A clock the test moves by hand; its waits end at once. */
+function handClock(startMs: number): LoopClock & { set(ms: number): void } {
+  let nowMs = startMs;
+  return {
+    now: () => nowMs,
+    sleep: async () => true,
+    set: (ms) => {
+      nowMs = ms;
+    },
+  };
+}
+
+/** The `night_skipped` lines among `logs`. */
+function skippedLines(logs: readonly LogEntry[]): LogEntry[] {
+  return logs.filter((entry) => entry.event === NIGHT_SKIPPED_EVENT);
+}
+
+/** 17:42 UTC on Dec 19 (23:12 IST): inside the window that opened at 02:00 UTC on Dec 19, whose night is 2026-12-19. */
+const EVENING = Date.UTC(2026, 11, 19, 17, 42);
+
 /** The virtual clock, with the stop signal aborted when the loop is about to wait for the `ticks`-th time. */
 function stoppingClock(startMs: number, ticks: number, controller: AbortController): LoopClock {
   const clock = virtualClock(startMs);
@@ -86,18 +121,40 @@ describe("the scheduler's settings", () => {
       sweepEveryMs: DEFAULT_SWEEP_EVERY_MS,
       tickMs: DEFAULT_TICK_MS,
       nightAtMs: 2 * 60 * MINUTE,
+      catchUp: true,
     });
     assert.equal(DEFAULT_SWEEP_EVERY_MS, 30 * MINUTE);
-    assert.deepEqual(schedulerConfigFromEnv({ SWEEP_EVERY_MS: "1000", SCHEDULER_TICK_MS: "50", NIGHT_AT: "23:45" }), {
-      sweepEveryMs: 1000,
-      tickMs: 50,
-      nightAtMs: (23 * 60 + 45) * MINUTE,
-    });
+    assert.deepEqual(
+      schedulerConfigFromEnv({ SWEEP_EVERY_MS: "1000", SCHEDULER_TICK_MS: "50", NIGHT_AT: "23:45", NIGHT_CATCH_UP: "off" }),
+      {
+        sweepEveryMs: 1000,
+        tickMs: 50,
+        nightAtMs: (23 * 60 + 45) * MINUTE,
+        catchUp: false,
+      },
+    );
     assert.throws(() => schedulerConfigFromEnv({ SWEEP_EVERY_MS: "0" }), RangeError);
     assert.throws(() => parseNightAt("2am"), RangeError);
     assert.throws(() => parseNightAt("24:00"), RangeError);
     assert.throws(() => parseNightAt("02:60"), RangeError);
     assert.equal(schedulerStatePath("crew"), join("crew", ".afterlife", "scheduler", "state.json"));
+  });
+
+  it("reads NIGHT_CATCH_UP as on or off, on when unset or blank, and refuses anything else", () => {
+    assert.equal(readNightCatchUp({}), true);
+    assert.equal(readNightCatchUp({ NIGHT_CATCH_UP: "  " }), true);
+    assert.equal(readNightCatchUp({ NIGHT_CATCH_UP: "on" }), true);
+    assert.equal(readNightCatchUp({ NIGHT_CATCH_UP: " On " }), true);
+    assert.equal(readNightCatchUp({ NIGHT_CATCH_UP: "off" }), false);
+    assert.equal(readNightCatchUp({ NIGHT_CATCH_UP: "OFF" }), false);
+    for (const bad of ["maybe", "0", "1", "false", "yes", "of"]) {
+      const refused = (error: unknown): boolean =>
+        error instanceof RangeError && error.message === `NIGHT_CATCH_UP must be on or off, got ${bad}`;
+      assert.throws(() => readNightCatchUp({ NIGHT_CATCH_UP: bad }), refused, bad);
+      assert.throws(() => schedulerConfigFromEnv({ NIGHT_CATCH_UP: bad }), refused, bad);
+    }
+    assert.equal(catchUpWord(true), "on");
+    assert.equal(catchUpWord(false), "off");
   });
 });
 
@@ -321,6 +378,162 @@ describe("runScheduler", () => {
   });
 });
 
+describe("NIGHT_CATCH_UP", () => {
+  type Run = { calls: string[]; logs: LogEntry[]; clock: ReturnType<typeof handClock>; ctx: SchedulerContext };
+
+  /** A scheduler on `store` with `config`, its clock at `startMs`, recording its runs and its log lines. */
+  function scheduler(store: SchedulerStore, config: SchedulerConfig, startMs: number): Run {
+    const calls: string[] = [];
+    const logs: LogEntry[] = [];
+    const clock = handClock(startMs);
+    const ctx = { config, store, runners: recordingRunners(calls), clock, log: (entry: LogEntry) => logs.push(entry) };
+    return { calls, logs, clock, ctx };
+  }
+
+  /** Tick once at each of `times`. */
+  async function tickAt(run: Run, times: readonly number[]): Promise<void> {
+    for (const at of times) {
+      run.clock.set(at);
+      await tick(run.ctx);
+    }
+  }
+
+  function nightTasks(store: ReturnType<typeof memoryStore>): ScheduledTask[] {
+    return store.state().tasks.filter((task) => task.scheduleId === NIGHT_SCHEDULE_ID);
+  }
+
+  it("off: the first tick inside a window queues no night, records the first run, logs night_skipped once, and runs the sweep cycle as before", async () => {
+    const store = memoryStore();
+    const run = scheduler(store, OFF, EVENING);
+    const first = await tick(run.ctx);
+    assert.equal(first.receipt.counts.queued, 1, "the sweep cycle only");
+    assert.deepEqual(run.calls, ["sweep 2026-12-20"]);
+    assert.deepEqual(store.state().firstRun, { at: "2026-12-19T17:42:00.000Z", startedFresh: true });
+    assert.deepEqual(skippedLines(run.logs), [
+      {
+        service: "scheduler",
+        event: "night_skipped",
+        night: "2026-12-19",
+        night_catch_up: "off",
+        next_night: "2026-12-20",
+        next_night_at: "2026-12-20T02:00:00.000Z",
+        first_run_at: "2026-12-19T17:42:00.000Z",
+      },
+    ]);
+
+    // Every later tick of the start window: a sweep cycle each SWEEP_EVERY_MS, no night, no second line.
+    await tickAt(run, [Date.UTC(2026, 11, 19, 18, 10), Date.UTC(2026, 11, 19, 23, 59), Date.UTC(2026, 11, 20, 1, 59)]);
+    assert.deepEqual(run.calls, ["sweep 2026-12-20", "sweep 2026-12-20", "sweep 2026-12-20", "sweep 2026-12-20"]);
+    assert.deepEqual(nightTasks(store), []);
+    assert.equal(skippedLines(run.logs).length, 1);
+    assert.deepEqual(store.state().firstRun, { at: "2026-12-19T17:42:00.000Z", startedFresh: true }, "never overwritten");
+  });
+
+  it("off: the first tick of the next window queues that window's night, once", async () => {
+    const store = memoryStore();
+    const run = scheduler(store, OFF, EVENING);
+    await tick(run.ctx);
+    run.clock.set(Date.UTC(2026, 11, 20, 2, 0));
+    const next = await tick(run.ctx);
+    assert.equal(next.receipt.counts.queued, 2, "the night, and the sweep cycle due since 18:07");
+    run.clock.set(Date.UTC(2026, 11, 20, 2, 30));
+    const later = await tick(run.ctx);
+    assert.equal(later.receipt.counts.queued, 1, "the sweep cycle");
+    assert.equal(later.receipt.counts.alreadyQueued, 1, "the night's key is refused the second time");
+    assert.deepEqual(run.calls, ["sweep 2026-12-20", "night 2026-12-20", "sweep 2026-12-21", "sweep 2026-12-21"]);
+    assert.deepEqual(
+      nightTasks(store).map((task) => [task.night, task.status]),
+      [["2026-12-20", "done"]],
+    );
+    assert.equal(skippedLines(run.logs).length, 1);
+  });
+
+  it("off: a restart inside the start window still queues no night, and does not log night_skipped again", async () => {
+    const store = memoryStore();
+    await tick(scheduler(store, OFF, EVENING).ctx);
+    const restarted = scheduler(store, OFF, Date.UTC(2026, 11, 19, 21, 0));
+    await tickAt(restarted, [Date.UTC(2026, 11, 19, 21, 0), Date.UTC(2026, 11, 20, 1, 0)]);
+    assert.deepEqual(restarted.calls, ["sweep 2026-12-20", "sweep 2026-12-20"]);
+    assert.deepEqual(skippedLines(restarted.logs), []);
+    assert.deepEqual(nightTasks(store), []);
+    assert.deepEqual(store.state().firstRun, { at: "2026-12-19T17:42:00.000Z", startedFresh: true });
+  });
+
+  it("off: a restart in a later window queues that window's night at once, as today", async () => {
+    const store = memoryStore();
+    await tick(scheduler(store, OFF, EVENING).ctx);
+    const restarted = scheduler(store, OFF, Date.UTC(2026, 11, 20, 9, 0));
+    await tick(restarted.ctx);
+    assert.deepEqual(restarted.calls, ["night 2026-12-20", "sweep 2026-12-21"]);
+    assert.deepEqual(skippedLines(restarted.logs), []);
+    const twoLater = scheduler(store, OFF, Date.UTC(2026, 11, 21, 9, 0));
+    await tick(twoLater.ctx);
+    assert.deepEqual(twoLater.calls, ["night 2026-12-21", "sweep 2026-12-22"]);
+  });
+
+  it("a state written before the record existed catches up as before, whatever NIGHT_CATCH_UP says, and is never logged as skipped", async () => {
+    // An existing crew's state: tasks, no record. Its last sweep was even queued inside this very window.
+    const legacy: ScheduledTask = {
+      key: "sweep-cycle::sweep-cycle::sweep-cycle-20261219T170000000Z",
+      scheduleId: SWEEP_SCHEDULE_ID,
+      epochId: "sweep-cycle-20261219T170000000Z",
+      night: "2026-12-20",
+      queuedAt: "2026-12-19T17:00:00.000Z",
+      status: "done",
+      attempts: 0,
+    };
+    const store = memoryStore({ tasks: [legacy] });
+    const run = scheduler(store, OFF, EVENING);
+    await tick(run.ctx);
+    assert.deepEqual(run.calls, ["night 2026-12-19", "sweep 2026-12-20"]);
+    assert.deepEqual(store.state().firstRun, { at: "2026-12-19T17:42:00.000Z", startedFresh: false });
+    assert.deepEqual(skippedLines(run.logs), []);
+    await tickAt(run, [Date.UTC(2026, 11, 19, 20, 0), Date.UTC(2026, 11, 20, 2, 5)]);
+    assert.deepEqual(run.calls, ["night 2026-12-19", "sweep 2026-12-20", "sweep 2026-12-20", "night 2026-12-20", "sweep 2026-12-21"]);
+  });
+
+  it("on, or unset: a fresh scheduler runs the window's night at once, as before, and logs nothing skipped", async () => {
+    const settings = { SWEEP_EVERY_MS: String(25 * MINUTE), SCHEDULER_TICK_MS: String(10 * MINUTE) };
+    for (const config of [CONFIG, schedulerConfigFromEnv(settings), schedulerConfigFromEnv({ ...settings, NIGHT_CATCH_UP: "on" })]) {
+      const store = memoryStore();
+      const run = scheduler(store, config, EVENING);
+      await tickAt(run, [EVENING, Date.UTC(2026, 11, 19, 18, 10), Date.UTC(2026, 11, 20, 2, 5)]);
+      assert.deepEqual(run.calls, ["night 2026-12-19", "sweep 2026-12-20", "sweep 2026-12-20", "night 2026-12-20", "sweep 2026-12-21"]);
+      assert.deepEqual(skippedLines(run.logs), []);
+      assert.deepEqual(store.state().firstRun, { at: "2026-12-19T17:42:00.000Z", startedFresh: true }, "the record is kept with catch-up on too");
+    }
+  });
+
+  it("skips only the start window's night of a fresh scheduler with catch-up off, a first run at NIGHT_AT included", () => {
+    assert.deepEqual(firstRunOf({ tasks: [] }, EVENING), { at: "2026-12-19T17:42:00.000Z", startedFresh: true });
+    const state: SchedulerState = { tasks: [], firstRun: firstRunOf({ tasks: [] }, EVENING) };
+    assert.equal(skipsWindowNight(state, EVENING, OFF), true);
+    assert.equal(skipsWindowNight(state, Date.UTC(2026, 11, 20, 1, 59, 59), OFF), true, "the start window lasts until the next NIGHT_AT");
+    assert.equal(skipsWindowNight(state, Date.UTC(2026, 11, 20, 2, 0), OFF), false);
+    assert.equal(skipsWindowNight(state, EVENING, CONFIG), false, "catch-up on");
+    assert.equal(skipsWindowNight({ tasks: [] }, EVENING, OFF), false, "no record yet");
+    assert.equal(skipsWindowNight({ tasks: [], firstRun: { at: state.firstRun?.at ?? "", startedFresh: false } }, EVENING, OFF), false, "an older state");
+    const atNightAt: SchedulerState = { tasks: [], firstRun: firstRunOf({ tasks: [] }, Date.UTC(2026, 11, 19, 2, 0)) };
+    assert.equal(skipsWindowNight(atNightAt, Date.UTC(2026, 11, 19, 2, 0), OFF), true, "a window that begins as it first runs had begun");
+
+    const [skipped] = schedulesAt(state, EVENING, OFF);
+    assert.equal(skipped.lastRunAt, "2026-12-19T02:00:00.000Z", "the window's own start: not due until the next window");
+    const [usual] = schedulesAt(state, EVENING, CONFIG);
+    assert.equal(usual.lastRunAt, "2026-12-18T02:00:00.000Z", "the window before: due now");
+
+    // A first run a minute before NIGHT_AT skips the window that is about to close; the next night runs a minute later.
+    assert.deepEqual(nightSkippedEntry(Date.UTC(2026, 11, 19, 1, 59), OFF), {
+      service: "scheduler",
+      event: "night_skipped",
+      night: "2026-12-18",
+      night_catch_up: "off",
+      next_night: "2026-12-19",
+      next_night_at: "2026-12-19T02:00:00.000Z",
+      first_run_at: "2026-12-19T01:59:00.000Z",
+    });
+  });
+});
+
 describe("the scheduler on disk", () => {
   let root: string;
 
@@ -338,6 +551,89 @@ describe("the scheduler on disk", () => {
     assert.deepEqual(fileSchedulerStore(path).read(), { tasks: [] });
     writeFileSync(path, "[]");
     assert.throws(() => store.read(), TypeError);
+  });
+
+  it("keeps the record of the first run, and refuses one that is not a record", () => {
+    const path = schedulerStatePath(root);
+    const store = fileSchedulerStore(path);
+    const firstRun = { at: "2026-12-19T17:42:00.000Z", startedFresh: true };
+    store.write({ tasks: [], firstRun });
+    assert.deepEqual(fileSchedulerStore(path).read(), { tasks: [], firstRun });
+    for (const bad of [{ at: "soon", startedFresh: true }, { at: firstRun.at }, { at: firstRun.at, startedFresh: "yes" }, "2026-12-19"]) {
+      writeFileSync(path, JSON.stringify({ tasks: [], firstRun: bad }));
+      assert.throws(() => store.read(), /holds a firstRun that is not when the scheduler first ran/, JSON.stringify(bad));
+      assert.equal(isFirstRun(bad), false);
+    }
+    assert.equal(isFirstRun(firstRun), true);
+  });
+
+  it("with catch-up off, survives every restart: no night in the start window, no second night_skipped, and each later night once", async () => {
+    const path = schedulerStatePath(root);
+    const calls: string[] = [];
+    /** One scheduler process from `startMs`, ticking `ticks` times ten minutes apart, on the state file. */
+    const runProcess = async (startMs: number, ticks: number): Promise<LogEntry[]> => {
+      const logs: LogEntry[] = [];
+      const controller = new AbortController();
+      await runScheduler({
+        config: OFF,
+        store: fileSchedulerStore(path),
+        runners: recordingRunners(calls),
+        clock: stoppingClock(startMs, ticks, controller),
+        signal: controller.signal,
+        log: (entry) => logs.push(entry),
+      });
+      return logs;
+    };
+    const firstRun = { at: "2026-12-19T17:42:00.000Z", startedFresh: true };
+
+    // Started at 23:12 IST: ticks at 17:42, 17:52 and 18:02 UTC.
+    const started = await runProcess(EVENING, 3);
+    assert.deepEqual(calls, ["sweep 2026-12-20"]);
+    assert.equal(skippedLines(started).length, 1);
+    assert.deepEqual(fileSchedulerStore(path).read().firstRun, firstRun, "queueing, running and pruning keep the record");
+
+    // Killed, and started again inside the same window.
+    const sameWindow = await runProcess(Date.UTC(2026, 11, 19, 21, 0), 1);
+    assert.deepEqual(calls, ["sweep 2026-12-20", "sweep 2026-12-20"]);
+    assert.deepEqual(skippedLines(sameWindow), []);
+
+    // Started again in the next window, twice.
+    const nextWindow = await runProcess(Date.UTC(2026, 11, 20, 2, 5), 1);
+    await runProcess(Date.UTC(2026, 11, 20, 2, 20), 1);
+    assert.deepEqual(calls, ["sweep 2026-12-20", "sweep 2026-12-20", "night 2026-12-20", "sweep 2026-12-21"]);
+    assert.deepEqual(skippedLines(nextWindow), []);
+    const state = fileSchedulerStore(path).read();
+    assert.deepEqual(state.firstRun, firstRun, "never overwritten");
+    assert.equal(state.tasks.filter((task) => task.scheduleId === NIGHT_SCHEDULE_ID).length, 1);
+  });
+
+  it("catches up on a state file written before the record existed, and adds the record to it", async () => {
+    const path = schedulerStatePath(root);
+    const legacy: ScheduledTask = {
+      key: "night::night::night-20261218T020000000Z",
+      scheduleId: NIGHT_SCHEDULE_ID,
+      epochId: "night-20261218T020000000Z",
+      night: "2026-12-18",
+      queuedAt: "2026-12-18T02:01:00.000Z",
+      status: "done",
+      attempts: 0,
+    };
+    fileSchedulerStore(path).write({ tasks: [legacy] });
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(path, "utf8")) as object, "firstRun"), false, "the old format");
+    const calls: string[] = [];
+    const logs: LogEntry[] = [];
+    const controller = new AbortController();
+    await runScheduler({
+      config: OFF,
+      store: fileSchedulerStore(path),
+      runners: recordingRunners(calls),
+      clock: stoppingClock(EVENING, 1, controller),
+      signal: controller.signal,
+      log: (entry) => logs.push(entry),
+    });
+    assert.deepEqual(calls, ["night 2026-12-19", "sweep 2026-12-20"]);
+    assert.deepEqual(skippedLines(logs), []);
+    assert.deepEqual(fileSchedulerStore(path).read().firstRun, { at: "2026-12-19T17:42:00.000Z", startedFresh: false });
   });
 
   it("runs the crew's night through run-night, which does not run a finished night again", async () => {
