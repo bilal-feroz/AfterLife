@@ -20,7 +20,7 @@ import {
   type Env,
 } from "../services/kit/service.ts";
 import type { ServiceName, ServiceUrls } from "../services/start-all.ts";
-import { createServiceClients } from "./clients.ts";
+import { createServiceClients, type ServiceClients } from "./clients.ts";
 import { getOrder, listOrdersByStatus, openShopDb, type Order, type OrderStatus } from "./db.ts";
 import {
   fulfilOrderLegacy,
@@ -222,6 +222,19 @@ export function workerConfigFromEnv(env: Env): WorkerConfig {
 }
 
 /**
+ * The worker's clients: one try per call, and no retry of a dropped
+ * connection, whatever CREW_CONNECT_RETRIES says. The crew's calls retry
+ * (services/kit/connect-retry.ts); the shop's own worker and the jobs it runs,
+ * legacy and durable, do not, because the crash matrix and the outages show
+ * how those jobs behave when a service is down, and that picture must not
+ * change. The Coroner's LEGACY_REACH_MS (crew/coroner/sweep.ts) also counts
+ * one try per call when it decides a legacy worker can no longer act.
+ */
+export function workerClients(urls: ServiceUrls): ServiceClients {
+  return createServiceClients(urls);
+}
+
+/**
  * Open the shop database named by the environment, creating its folder, and
  * run the worker on it: on the one order WORKER_ORDER_ID names, when it is set.
  */
@@ -236,7 +249,7 @@ export async function runWorkerFromEnv(
   try {
     const ctx: LegacyJobContext = {
       db,
-      clients: createServiceClients(config.urls),
+      clients: workerClients(config.urls),
       legacyFlags: { tagCharges: config.tagCharges },
     };
     return config.orderId === undefined

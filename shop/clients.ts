@@ -3,7 +3,12 @@
 // the same style, and bundles all four. Non-2xx replies throw a
 // ServiceApiError carrying the service, the status and the service's error
 // code; network failures propagate as fetch raises them.
+//
+// By default every call is one try. The crew passes `connectRetry`
+// (ClientOptions) so a call whose connection dropped is tried again where that
+// is safe (services/kit/connect-retry.ts); the shop's own worker never does.
 
+import { senderFor, type ClientOptions, type Send } from "../services/kit/connect-retry.ts";
 import { createPaymentsClient, type CallOptions, type PaymentsClient } from "../services/payments/client.ts";
 import type { Reservation, Stock } from "../services/inventory/store.ts";
 import type { Message } from "../services/mail/store.ts";
@@ -11,6 +16,7 @@ import type { Shipment } from "../services/shipping/store.ts";
 import type { ServiceUrls } from "../services/start-all.ts";
 
 export type { CallOptions, PaymentsClient } from "../services/payments/client.ts";
+export type { ClientOptions } from "../services/kit/connect-retry.ts";
 export type { Message, Reservation, Shipment, Stock };
 
 export type ReservationRequest = { order_id: string; sku: string; quantity: number };
@@ -127,20 +133,21 @@ async function readReply(service: string, response: Response): Promise<unknown> 
   return body;
 }
 
-function createTransport(service: string, baseUrl: string): Transport {
+function createTransport(service: string, baseUrl: string, options: ClientOptions): Transport {
   const url = withoutTrailingSlashes(baseUrl);
+  const send: Send = senderFor(service, options.connectRetry);
   return {
     url,
     get: async (path) =>
-      readReply(service, await fetch(`${url}${path}`, { headers: headersFor(false) })),
-    post: async ({ path, body, options }) =>
+      readReply(service, await send(`${url}${path}`, { headers: headersFor(false) })),
+    post: async ({ path, body, options: call }) =>
       readReply(
         service,
-        await fetch(`${url}${path}`, {
+        await send(`${url}${path}`, {
           method: "POST",
-          headers: headersFor(body !== undefined, options),
+          headers: headersFor(body !== undefined, call),
           body: body === undefined ? undefined : JSON.stringify(body),
-          signal: options?.signal,
+          signal: call?.signal,
         }),
       ),
   };
@@ -155,8 +162,8 @@ function recordPath(collection: string, id: string, action: string): string {
 }
 
 /** A client for the inventory service at `baseUrl`, e.g. `http://127.0.0.1:4101`. */
-export function createInventoryClient(baseUrl: string): InventoryClient {
-  const transport = createTransport("inventory", baseUrl);
+export function createInventoryClient(baseUrl: string, options: ClientOptions = {}): InventoryClient {
+  const transport = createTransport("inventory", baseUrl, options);
   return {
     url: transport.url,
     reserve: async (input, options) =>
@@ -172,8 +179,8 @@ export function createInventoryClient(baseUrl: string): InventoryClient {
 }
 
 /** A client for the shipping service at `baseUrl`, e.g. `http://127.0.0.1:4102`. */
-export function createShippingClient(baseUrl: string): ShippingClient {
-  const transport = createTransport("shipping", baseUrl);
+export function createShippingClient(baseUrl: string, options: ClientOptions = {}): ShippingClient {
+  const transport = createTransport("shipping", baseUrl, options);
   return {
     url: transport.url,
     createShipment: async (input, options) =>
@@ -188,8 +195,8 @@ export function createShippingClient(baseUrl: string): ShippingClient {
 }
 
 /** A client for the mail service at `baseUrl`, e.g. `http://127.0.0.1:4103`. */
-export function createMailClient(baseUrl: string): MailClient {
-  const transport = createTransport("mail", baseUrl);
+export function createMailClient(baseUrl: string, options: ClientOptions = {}): MailClient {
+  const transport = createTransport("mail", baseUrl, options);
   return {
     url: transport.url,
     sendMessage: async (input, options) =>
@@ -198,12 +205,15 @@ export function createMailClient(baseUrl: string): MailClient {
   };
 }
 
-/** Clients for all four services, from their base URLs. */
-export function createServiceClients(urls: ServiceUrls): ServiceClients {
+/**
+ * Clients for all four services, from their base URLs. One try per call,
+ * unless `options.connectRetry` is given (the crew's clients).
+ */
+export function createServiceClients(urls: ServiceUrls, options: ClientOptions = {}): ServiceClients {
   return {
-    payments: createPaymentsClient(urls.payments),
-    inventory: createInventoryClient(urls.inventory),
-    shipping: createShippingClient(urls.shipping),
-    mail: createMailClient(urls.mail),
+    payments: createPaymentsClient(urls.payments, options),
+    inventory: createInventoryClient(urls.inventory, options),
+    shipping: createShippingClient(urls.shipping, options),
+    mail: createMailClient(urls.mail, options),
   };
 }
