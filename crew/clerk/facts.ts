@@ -44,6 +44,12 @@ export const OUTAGE_KILLED_EVENTS: ReadonlySet<string> = new Set(["worker_killed
 export const OUTAGE_MISSED_EVENTS: ReadonlySet<string> = new Set(["crash_point_not_reached", "order_escaped"]);
 /** An outage's lines that say it failed. */
 export const OUTAGE_FAILED_EVENTS: ReadonlySet<string> = new Set(["outage_failed"]);
+/**
+ * The line an outage writes when it tries another order because another legacy
+ * worker took the last one first. It opens no new outage, and says nothing of
+ * how the outage ends: the lines after it do.
+ */
+export const OUTAGE_RETRY_EVENT = "outage_retried";
 /** The line night-shift writes when one of its children dies; "What went wrong" lists them by child and cause. */
 export const CHILD_DEATH_EVENT = "child_died";
 /** The line night-shift writes when it starts a child again; its death already says what went wrong. */
@@ -1261,11 +1267,14 @@ const GROUPED_EVENTS: ReadonlySet<string> = new Set([CHILD_DEATH_EVENT, CHILD_RE
  * Whether a line belongs under "What went wrong": it says something failed,
  * timed out, was retried or restarted, and is not listed some other way. An
  * outage that missed (its worker finished, or left the order, before the
- * kill) is the shop working as it always does; "Time of death" counts those.
+ * kill), or that tried another order because another worker took the last one
+ * first, is the shop working as it always does; "Time of death" counts how
+ * each outage ended.
  */
 export function isListedProblem(event: Pick<NightEvent, "event">): boolean {
   const key = eventKey(event.event);
-  return !GROUPED_EVENTS.has(key) && !OUTAGE_MISSED_EVENTS.has(key) && isTroubleEvent(event.event);
+  const usual = GROUPED_EVENTS.has(key) || OUTAGE_MISSED_EVENTS.has(key) || key === OUTAGE_RETRY_EVENT;
+  return !usual && isTroubleEvent(event.event);
 }
 
 /** Why a child died, as its death line says: its cause, else how it ended. */
