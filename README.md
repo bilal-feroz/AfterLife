@@ -100,14 +100,14 @@ Without `--clean` the clone is kept for inspection, with its night log and its M
 
 - the services, on ports 4100 to 4103 (`SERVICES_BASE_PORT`). The other three start only once all four services answer `/health`, however long that takes. Night-shift writes a line to the night's log when the wait starts, and one each minute after it, naming the cause of the services' last death. Ctrl+C still stops everything while it waits;
 - the traffic: 4 orders a minute (`ORDERS_PER_MINUTE`) and the legacy workers;
-- the outage generator: one outage about every 45 minutes (`OUTAGE_EVERY_MS`; 300000 gives one about every 5 minutes);
+- the outage generator: one outage about every 45 minutes (`OUTAGE_EVERY_MS`; 300000 gives one about every 5 minutes). It picks the oldest PENDING order but does not claim it, so the traffic's workers often take that order while the outage's own worker is still starting. That worker then finds the order taken and leaves it alone, and only then does the outage try the next PENDING order, up to `OUTAGE_ORDER_ATTEMPTS` orders in all (default 10), logging `outage_retried` and still counting as one outage;
 - the crew's scheduler: the sweep-and-resurrect cycle every 30 minutes (`SWEEP_EVERY_MS`), and the full night once per night window (`NIGHT_AT`, default 02:00 UTC). A night not yet run for the current window starts at once.
 
 The crew is keyless unless `AFTERLIFE_LIVE=1`. Night-shift prints one JSON line, `night_shift_started`, with the mode and where every log is:
 
 - `runs/night-shift.log` and `runs/night-shift.jsonl`: the night's log. It holds:
   - the crew's steps;
-  - every outage and how it ended, with role `chaos` and the order id, plan hash and crash point: the kill, the stuck order, a miss when the worker finished first, a double pick, payment trouble and every failure;
+  - every outage and how it ended, with role `chaos` and the order id, plan hash and crash point: the kill, the stuck order, a miss when the worker finished first, a retry on the next order when another worker took the last one, a double pick, payment trouble and every failure;
   - every death and restart of a child, with role `night-shift`. Each death line names its cause, the first error line of the child's stderr, for example `the services died (exit code 1) after 334 ms: Error: listen EACCES: permission denied 127.0.0.1:4500; starting it again in 1 s`;
 - `runs/services.log`, `runs/traffic.log`, `runs/outage.log` and `runs/crew.log`: each child's stdout and stderr, appended, so nothing is lost.
 
