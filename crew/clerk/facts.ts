@@ -962,25 +962,63 @@ export function resurrectionTotals(own: ResurrectionFacts | null, cycles: CycleL
   };
 }
 
+/** When a cycle finished, for ordering the cycles: its `at` in epoch milliseconds, or 0 when that is not a time. */
+function cycleTime(record: CycleRecord): number {
+  const time = Date.parse(record.at);
+  return Number.isFinite(time) ? time : 0;
+}
+
 /**
- * Who waits for a person: the manifest's orders, then every order a cycle of
- * the shift left there that the manifest does not list (the latest cycle's
- * word on it). Null when the manifest could not be read and no cycle left one.
+ * The cycles' latest word on every order one of them left in Purgatory or
+ * brought back: the order's Purgatory entry while it waits, null once it was
+ * brought back. The records are read in the order of their `at` (file order
+ * for ties); within one record its Purgatory comes first, and what its drain
+ * brought back after, as the cycle ran them. An order is listed where its
+ * latest Purgatory entry put it.
  */
-export function purgatoryWithCycles(manifest: Manifest | null, cycles: CycleLog | null): PurgatoryOrder[] | null {
-  const fromManifest = manifest === null ? [] : purgatoryOf(manifest);
-  const listed = new Set(fromManifest.map((order) => order.orderId));
-  const fromCycles = new Map<string, PurgatoryOrder>();
-  for (const order of (cycles?.records ?? []).flatMap((record) => record.purgatory)) {
-    if (!listed.has(order.orderId)) {
-      fromCycles.delete(order.orderId);
-      fromCycles.set(order.orderId, order);
+export function cyclesWord(records: readonly CycleRecord[]): Map<string, PurgatoryOrder | null> {
+  const word = new Map<string, PurgatoryOrder | null>();
+  for (const record of [...records].sort((a, b) => cycleTime(a) - cycleTime(b))) {
+    for (const order of record.purgatory) {
+      word.delete(order.orderId);
+      word.set(order.orderId, order);
+    }
+    for (const orderId of record.orders?.resurrected ?? []) {
+      word.set(orderId, null);
     }
   }
-  if (manifest === null && fromCycles.size === 0) {
+  return word;
+}
+
+/**
+ * Who waits for a person: the manifest's QUARANTINE and RECONCILE orders, then
+ * every order a sweep cycle of the shift left in Purgatory that nothing later
+ * took out of it. An order leaves when the cycles' latest word on it is that
+ * one brought it back (cyclesWord: a later cycle that puts it back in
+ * Purgatory wins), when the night's own resurrect step brought it back (`own`,
+ * which runs after every cycle of the night), or when the manifest lists it
+ * at all: the manifest is the night's latest word on every order, so it either
+ * lists the order in Purgatory itself or classes it as one the crew can bring
+ * back. Null when the manifest could not be read and no cycle's order is left.
+ */
+export function purgatoryWithCycles(
+  manifest: Manifest | null,
+  cycles: CycleLog | null,
+  own: ResurrectionFacts | null = null,
+): PurgatoryOrder[] | null {
+  const fromManifest = manifest === null ? [] : purgatoryOf(manifest);
+  const manifestSays = new Set((manifest?.entries ?? []).map((entry) => entry.orderId));
+  const ownBack = new Set(own?.orders?.resurrected ?? []);
+  const fromCycles: PurgatoryOrder[] = [];
+  for (const [orderId, order] of cyclesWord(cycles?.records ?? [])) {
+    if (order !== null && !manifestSays.has(orderId) && !ownBack.has(orderId)) {
+      fromCycles.push(order);
+    }
+  }
+  if (manifest === null && fromCycles.length === 0) {
     return null;
   }
-  return [...fromManifest, ...fromCycles.values()];
+  return [...fromManifest, ...fromCycles];
 }
 
 type PurgatoryEntry = ManifestEntry & { class: PurgatoryClass };
@@ -1414,7 +1452,7 @@ export function assembleFacts(night: string, inputs: NightInputs): NightFacts {
     sources,
     timeOfDeath: timeOfDeathOf(log),
     resurrection,
-    purgatory: purgatoryWithCycles(manifest, cycles),
+    purgatory: purgatoryWithCycles(manifest, cycles, inputs.resurrection.value),
     surgery: gates === null ? null : gates.map(surgeryOf),
     autopsy: matrix === null ? null : autopsyOf(matrix, gates ?? [], events),
     wentWrong: [
