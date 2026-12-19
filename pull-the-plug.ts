@@ -417,6 +417,12 @@ export type EscapedOutage = {
   outcome: OrderOutcome | null;
   /** The worker's own reason for ending before the kill, else why the outage failed. */
   reason: string | null;
+  /**
+   * How many orders the outage tried: more than one when another legacy worker
+   * took each order first (chaos/outage.ts); 0 when it found none. The fields
+   * above describe the last.
+   */
+  attempts: number;
 };
 
 /** One try at a stuck order: cause outage `plan` on the oldest PENDING order. */
@@ -444,12 +450,17 @@ export function escapedOutageOf(result: OutageResult): EscapedOutage {
     status: order?.status ?? null,
     outcome: order?.outcome ?? null,
     reason: order?.reason ?? result.error ?? null,
+    attempts: result.attempts,
   };
 }
 
-/** `outage 2 escaped: order ord_13_000003 ended FAILED before after-shipment: fetch failed`. */
+/**
+ * `outage 2 escaped: order ord_13_000003 ended FAILED before after-shipment: fetch failed`;
+ * `outage 2 escaped after trying 3 orders: ...` when it tried more than one, its last order coming after.
+ */
 export function escapeText(escaped: EscapedOutage): string {
-  const head = `outage ${escaped.outage} escaped`;
+  const tried = escaped.attempts > 1 ? ` after trying ${escaped.attempts} orders` : "";
+  const head = `outage ${escaped.outage} escaped${tried}`;
   const why = escaped.reason === null ? "" : `: ${escaped.reason}`;
   const { orderId, status, point } = escaped;
   if (orderId === null) {
