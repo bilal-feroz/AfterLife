@@ -201,6 +201,17 @@ describe("drain", () => {
     assert.ok(logs.some((entry) => entry.event === "drain_finished"));
   });
 
+  it("reads CREW_CONNECT_RETRIES from the environment before it opens anything, and refuses a bad one", async () => {
+    await assert.rejects(
+      drainFromEnv(
+        { ...shopEnv({ services: fixture.urls, dbPath: fixture.dbPath }), [RESURRECTOR_QUEUE_ENV]: queuePath, CREW_CONNECT_RETRIES: "lots" },
+        (entry) => logs.push(entry),
+      ),
+      /CREW_CONNECT_RETRIES must be a non-negative integer/,
+    );
+    assert.equal(logs.length, 0, "nothing was drained");
+  });
+
   it("SAFE_EXECUTE charges once even when the drain is killed mid-charge and drained again", async () => {
     insertOrder(fixture.db, { ...ORDER, status: "PROCESSING" });
     queue({ orderId: "ord_1", class: "SAFE_EXECUTE", confirmedSteps: {} });
