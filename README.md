@@ -70,9 +70,9 @@ node night-shift.ts
 **`node pull-the-plug.ts`** runs the drill, keyless, in about three minutes (most of it is the crash matrix). It never touches your checkout or its `.afterlife` state. It clones the checkout (its committed HEAD) into a new folder under your OS temp folder, links the clone's `node_modules` to yours, and removes the clone's `origin`. Then it runs everything in the clone. It prints, in order:
 
 - the clone's path and commit, and the services' URLs (free ports);
-- the stuck orders it left. Each comes from a real outage: `chaos/outage.ts` starts a real legacy worker and SIGKILLs it mid-job at a crash point. Each line names the crash point and the plan hash. No row is written by hand;
+- the stuck orders it left. Each comes from a real outage: `chaos/outage.ts` starts a real legacy worker and SIGKILLs it mid-job at a crash point. Each line names the crash point and the plan hash. No row is written by hand. Sometimes the worker finishes or fails the order before its crash point, and the order escapes. The drill then causes another outage at the same crash point, up to 3 more times. It lists each escape with the worker's own reason, for example `outage 2 escaped: order ord_13_000003 ended FAILED before after-shipment: fetch failed`;
 - the crew's pid, while it waits for the keyless night (`crew/run-night.ts`) to be inside `probe`;
-- the last lines of `runs/night-shift.log` before the kill, then a `>>>` line for the SIGKILL, which goes to the crew's whole process tree (`taskkill /T /F` on Windows);
+- the last lines of `runs/night-shift.log` before the kill, then a `>>>` line for the SIGKILL, which goes to the crew's whole process tree (`taskkill /T /F` on Windows), and how the kill was timed: mid-work, or with the crew held at the start of the step;
 - the first lines after the restart, and the resume line, `picked up again from step 3 of 6`;
 - a table of each step's started and finished lines in `runs/night-shift.jsonl` and its checkpoints in `.afterlife/night/<night>/checkpoints.jsonl`. Every step reads 1, 1, 1, except the killed one, which started twice;
 - each stuck order after the night: its status, and how many of the seven invariants hold;
@@ -83,13 +83,16 @@ It exits 0 only when the night finished, the killed step ran again, every step b
 Options:
 
 - `--step <sweep|resurrect|probe|operate|gate|report>` (default `probe`)
+- `--hold` holds the crew at the start of the step and kills it there; `--no-hold` kills it mid-work. By default `sweep`, `resurrect` and `report` are held, and `probe`, `operate` and `gate` are killed mid-work
 - `--stuck <n>` stuck orders (default 3)
 - `--night YYYY-MM-DD` (default today, UTC)
 - `--clean` deletes the clone at the end
 
 `MATRIX_POINTS=after-charge` makes the crash matrix, and so the drill, much shorter (PowerShell: `$env:MATRIX_POINTS='after-charge'; node pull-the-plug.ts`).
 
-The kill lands as soon as the step's `started` line is in the log. On a small shop, `sweep`, `resurrect` and `report` can be over in milliseconds. If one finishes before the kill lands, the drill says where the kill landed and exits 1. `--stuck 10` gives the sweep and the resurrection more to do.
+Every step can be drilled. On a small shop, `sweep`, `resurrect` and `report` are over in milliseconds, before a kill mid-work could land. So for those the drill sets `AFTERLIFE_NIGHT_HOLD_IN=<step>` on the crew's first run, never on the restart. The crew writes the step's `started` line, prints `{"nightHold":"<step>","pid":…}` and waits, before the step does any work. The drill kills it there, and the report says so: "the crew was held at the start of report, so the kill lands inside it; the step had done none of its work". For `probe`, `operate` and `gate` the kill lands as soon as the step's `started` line is in the log, with the step at work, which tests more. The checks are the same either way.
+
+The drill's own checks of each order after the night are reads, so each is tried again, up to 3 times with a short backoff, after a connection error (`ETIMEDOUT`, `ECONNREFUSED` or `ECONNRESET`). Nothing that writes is ever tried again.
 
 Without `--clean` the clone is kept for inspection, with its night log and its Morning Report. Its `node_modules` is a link to your checkout's, so delete it with `--clean` next time, or remove that link before you delete the folder. Windows PowerShell 5.1's `Remove-Item -Recurse` can follow a junction.
 
