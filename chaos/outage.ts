@@ -269,8 +269,22 @@ export function orderOutcome(killed: boolean, status: OrderStatus | undefined): 
   return "order_escaped";
 }
 
-/** An error's first line on stderr: `Error: ...`, `TypeError: ...`, `RangeError [ERR_X]: ...`. */
-const ERROR_LINE = /^\s*(?:[A-Z]\w*)?Error\b.*$/m;
+/** The first word of a line, after any leading blanks. One quantifier on one class: it never backtracks. */
+const FIRST_WORD = /^\w+/;
+
+/**
+ * Whether a line of stderr starts an error: its first word, after any leading
+ * blanks, is `Error` or a capitalised name ending in `Error`, as in
+ * `Error: ...`, `TypeError: fetch failed` or `RangeError [ERR_X]: ...`.
+ */
+export function isErrorLine(line: string): boolean {
+  const word = FIRST_WORD.exec(line.trimStart())?.[0];
+  if (word === undefined || !word.endsWith("Error")) {
+    return false;
+  }
+  const first = word.charAt(0);
+  return first >= "A" && first <= "Z";
+}
 
 /**
  * Why a worker ended before its crash point, in its own words: the error of
@@ -290,7 +304,7 @@ export function workerReason(kill: Pick<CrashPointKill, "outcome" | "stderr">): 
   if (outcome !== undefined) {
     return undefined;
   }
-  return ERROR_LINE.exec(kill.stderr)?.[0].trim();
+  return kill.stderr.split("\n").find(isErrorLine)?.trim();
 }
 
 function withReason<T extends object>(fields: T, reason: string | undefined): T & { reason?: string } {

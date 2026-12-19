@@ -25,6 +25,7 @@ import {
   DEFAULT_REACH_TIMEOUT_MS,
   DEFAULT_SETTLE_MS,
   disruptionRequest,
+  isErrorLine,
   jitteredWait,
   ORDER_POLL_MS,
   orderOutcome,
@@ -312,6 +313,43 @@ describe("orderOutcome", () => {
     assert.equal(workerReason({ stderr }), "TypeError: fetch failed");
     assert.equal(workerReason({ stderr: "(node:1) ExperimentalWarning: something\n" }), undefined);
     assert.equal(workerReason(base), undefined);
+    const windows = ["file:///C:/afterlife/shop/worker.ts:42\r", "\r", "  RangeError [ERR_OUT_OF_RANGE]: the value is out of range\r", "Node.js v22.18.0\r"].join("\n");
+    assert.equal(workerReason({ stderr: windows }), "RangeError [ERR_OUT_OF_RANGE]: the value is out of range", "CRLF lines and indentation are trimmed");
+    assert.equal(workerReason({ stderr: "Error: first\nTypeError: second\n" }), "Error: first", "the first error line wins");
+  });
+
+  it("knows an error line by its first word: Error, or a capitalised name ending in Error", () => {
+    for (const line of [
+      "Error: listen EACCES",
+      "TypeError: fetch failed",
+      "RangeError [ERR_OUT_OF_RANGE]: the value is out of range",
+      "    AggregateError [ECONNREFUSED]:",
+      "\tMyError2Error: nested",
+      "Error",
+    ]) {
+      assert.equal(isErrorLine(line), true, line);
+    }
+    for (const line of [
+      "",
+      "   ",
+      "error: lower case",
+      "typeError: lower case",
+      "ErrorHandler started",
+      "Errors: 3",
+      "Warning: something",
+      "(node:1) ExperimentalWarning: something",
+      "    at Server.setupListenHandle (node:net:1904:21)",
+      "_Error: not a name",
+      "[Error] in brackets",
+    ]) {
+      assert.equal(isErrorLine(line), false, line);
+    }
+  });
+
+  it("reads a long or blank-heavy stderr without a stall, and finds no error where there is none", () => {
+    const long = `${"A".repeat(200_000)}\n${" \n".repeat(50_000)}${"\t".repeat(100_000)}x\n`;
+    assert.equal(workerReason({ stderr: long }), undefined);
+    assert.equal(workerReason({ stderr: `${long}TypeError: at last\n` }), "TypeError: at last");
   });
 
   it("calls a PROCESSING order stuck, a killed worker's finished or failed order double picked, and anything else escaped", () => {
