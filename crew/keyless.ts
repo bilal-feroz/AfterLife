@@ -9,7 +9,11 @@
 // - a file-based fake GitHub for pull requests, `.afterlife/night/<night>/github.json`;
 // - the fake SonarQube (crew/gatekeeper/fake-sonar.ts), which reports every
 //   pull request analysed at the commit the bare remote holds for its branch,
-//   with the quality gate OK and no new issues.
+//   with the quality gate OK and no new issues;
+// - a stand-in CI (crew/gatekeeper/ci.ts, `standInCi`): `npm run typecheck`
+//   and the operated job's own test files, run in the worktree and reported as
+//   the check `test (local stand-in)`. Not the whole `npm test`: that holds the
+//   pull-the-plug drill, which runs a keyless night, which would run it again.
 //
 // Live (AFTERLIFE_LIVE=1) uses the real Tirion profile, `gh` and SonarQube
 // Cloud on the real checkout, with AFTERLIFE_MERGE defaulting to `human`, so
@@ -19,6 +23,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { NightMode } from "./clerk/facts.ts";
+import { standInCi, type GateCi } from "./gatekeeper/ci.ts";
 import { reply, sonarError, startFakeSonar, type FakeSonarRoute } from "./gatekeeper/fake-sonar.ts";
 import { hasLabel, type GateGitHub, type PullRequestState, type PullRequestView } from "./gatekeeper/github.ts";
 import { nightStateDir } from "./night.ts";
@@ -49,6 +54,8 @@ export type Hands = {
   pullRequests?: PullRequests;
   /** What the Gatekeeper does on GitHub; undefined means the GitHub CLI. */
   github?: GateGitHub;
+  /** The CI the Gatekeeper waits for; undefined means the checks on GitHub, through the GitHub CLI. */
+  ci?: GateCi;
   /** Make SonarQube ready for the Gatekeeper; returns the settings to read it with, and how to stop it. */
   sonar(): Promise<{ env: Env; close(): Promise<void> }>;
 };
@@ -303,6 +310,8 @@ export async function keylessHands(root: string, env: Env, night: string, exec?:
     env: handsEnv,
     pullRequests: github,
     github,
+    // Run with the crew's own environment: the stand-in's commands need nothing the hands add.
+    ci: standInCi({ env }),
     sonar: async () => {
       const fake = await startFakeSonar(keylessSonarRoutes({ github: paths.github, remote: paths.remote, exec }));
       return { env: { ...handsEnv, SONAR_HOST: fake.url }, close: () => fake.close() };

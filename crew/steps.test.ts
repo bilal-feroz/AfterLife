@@ -14,6 +14,7 @@ import { checkMatrix, checkResurrection, factDirs, gatherFacts, parseCycleLog } 
 import { FIXTURE_NIGHT, writeFixtureNight } from "./clerk/testing.ts";
 import { coronerModel } from "./coroner/explain.ts";
 import { DEFAULT_STUCK_AFTER_MS } from "./coroner/sweep.ts";
+import { STAND_IN_CHECK, type GateCi } from "./gatekeeper/ci.ts";
 import type { RunMatrix } from "./gatekeeper/gate.ts";
 import { gateRecordsDir, keylessHands, keylessPaths, readPullRequests, remoteHead, type Hands } from "./keyless.ts";
 import { nightStateDir } from "./night.ts";
@@ -166,6 +167,18 @@ describe("the steps' log lines", () => {
     assert.equal(
       gateSummary({ status: "merged", pr: 4, round: 1, reason: "all green" }),
       "pull request #4 merged in round 1: all green",
+    );
+    const red = "CI failed (test: 1 failing test), quality gate OK, crash matrix green, no blocking new issues";
+    const green = "CI passed (test), quality gate OK, crash matrix green, no blocking new issues";
+    assert.equal(
+      gateSummary({
+        status: "ready-for-human",
+        pr: 9,
+        round: 2,
+        reason: `${green}; AFTERLIFE_MERGE=human leaves the merge to a person (label ready-for-human)`,
+        verdicts: [`red in round 1: ${red}`, `green in round 2: ${green}`],
+      }),
+      `pull request #9 ready-for-human in round 2: ${green}; AFTERLIFE_MERGE=human leaves the merge to a person (label ready-for-human); before that, red in round 1: ${red}`,
     );
   });
 });
@@ -446,8 +459,16 @@ describe("operate and gate on a keyless night", () => {
       runs.push(`${job.id}@${branchName}`);
       return [{ job: job.id, point: "after-charge-before-ack", invariants: [], ok: true }];
     };
-    const gated = await gateStep(config, NIGHT, operated, async () => hands, greenMatrix);
+    // The keyless night's stand-in CI runs the job's tests and the typecheck in the worktree; this seed has neither, so a passing CI stands in.
+    assert.ok(hands.ci !== undefined, "a keyless night has a stand-in CI");
+    const passingCi: GateCi = {
+      look: async (target) => ({ headSha: target.headSha, checks: [{ name: STAND_IN_CHECK, state: "SUCCESS", bucket: "pass", link: "" }] }),
+      failedLog: async () => "",
+    };
+    const gated = await gateStep(config, NIGHT, operated, async () => ({ ...hands, ci: passingCi }), greenMatrix);
     assert.equal(gated.status, "merged");
+    assert.equal(gated.ci, `CI passed (${STAND_IN_CHECK})`);
+    assert.match(gated.summary, /^pull request #1 merged in round 1: CI passed \(test \(local stand-in\)\), quality gate OK, crash matrix green/);
     assert.equal(gated.pr, 1);
     assert.equal(gated.round, 1);
     assert.deepEqual(runs, [`naive-omega@${branch}`]);

@@ -393,9 +393,17 @@ export function branchMatrix(config: NightConfig, night: string, job: CrewJob, r
   };
 }
 
-/** The Gatekeeper's log line. */
-export function gateSummary(result: Pick<GateResult, "status" | "pr" | "round" | "reason">): string {
-  return `pull request #${result.pr} ${result.status} in round ${result.round}: ${result.reason}`;
+/**
+ * The Gatekeeper's log line: how the pull request ended and why, CI included,
+ * then each earlier round's verdict, such as `red in round 1: CI failed (test: 1
+ * failing test), quality gate OK, crash matrix green, no blocking new issues`.
+ */
+export function gateSummary(
+  result: Pick<GateResult, "status" | "pr" | "round" | "reason"> & { verdicts?: readonly string[] },
+): string {
+  const final = `pull request #${result.pr} ${result.status} in round ${result.round}: ${result.reason}`;
+  const earlier = (result.verdicts ?? []).slice(0, -1);
+  return earlier.length === 0 ? final : `${final}; before that, ${earlier.join("; ")}`;
 }
 
 /**
@@ -424,6 +432,7 @@ export async function gateStep(
         runMatrix: runMatrix ?? branchMatrix(config, night, job, rows),
         env: sonar.env,
         github: crew.github,
+        ci: crew.ci,
         log: config.log,
       },
     );
@@ -432,6 +441,8 @@ export async function gateStep(
       status: result.status,
       round: result.round,
       reason: result.reason,
+      ci: result.ci,
+      verdicts: result.verdicts,
       pr: result.pr,
       branch: result.branch,
       rounds: result.rounds,
