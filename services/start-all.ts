@@ -4,7 +4,7 @@
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { logLine, type Logger, type RunningService } from "./kit/http.ts";
+import { isFetchBadPort, logLine, type Logger, type RunningService } from "./kit/http.ts";
 import {
   closeOnSignals,
   isMainModule,
@@ -62,19 +62,39 @@ export function servicePort(basePort: number, index: number): number {
   return basePort === 0 ? 0 : basePort + index;
 }
 
+/**
+ * `basePort`, unless it puts a service on a port fetch refuses to connect to
+ * (FETCH_BAD_PORTS in services/kit/http.ts): then a RangeError naming the
+ * service and the port, before any service starts. 0 (free ports) passes.
+ */
+export function requireFetchableBasePort(basePort: number): number {
+  for (const [index, name] of SERVICE_NAMES.entries()) {
+    const port = servicePort(basePort, index);
+    if (isFetchBadPort(port)) {
+      throw new RangeError(
+        `SERVICES_BASE_PORT ${basePort} puts the ${name} service on port ${port}, which fetch refuses to connect to (a bad port in the Fetch standard); choose another base port`,
+      );
+    }
+  }
+  return basePort;
+}
+
 async function closeAll(services: readonly RunningService[]): Promise<void> {
   await Promise.all(services.map((service) => service.close()));
 }
 
 /**
- * Start every service in port order. If one fails to start, the ones already
- * running are closed before the error is thrown.
+ * Start every service in port order. A base port that puts a service on a
+ * port fetch refuses is refused before anything starts
+ * (requireFetchableBasePort). If one fails to start, the ones already running
+ * are closed before the error is thrown.
  */
 export async function startAllServices(
   config: StartAllConfig,
   log: Logger = logLine,
   starters: Readonly<Record<ServiceName, ServiceStarter>> = STARTERS,
 ): Promise<AllServices> {
+  requireFetchableBasePort(config.basePort);
   mkdirSync(config.dataDir, { recursive: true });
   const started: RunningService[] = [];
   try {

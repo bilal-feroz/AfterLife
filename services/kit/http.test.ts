@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import type { IncomingMessage } from "node:http";
+import { createServer, type Server } from "node:net";
 import {
+  BAD_PORT_RETRIES,
+  badPortMessage,
   createRouter,
   errorMessage,
   headerValue,
   HOST,
   invalid,
+  isFetchBadPort,
   isPositiveInteger,
+  listen,
   logLine,
   loopbackUrl,
   matchPath,
@@ -19,6 +24,7 @@ import {
   readJsonBody,
   readQuery,
   reply,
+  requireFetchablePort,
   requireStrings,
   startService,
   type LogEntry,
@@ -139,6 +145,83 @@ describe("parseRequestTarget", () => {
     const target = parseRequestTarget("//elsewhere.example/charges?order_id=o1");
     assert.equal(target.pathname, "//elsewhere.example/charges");
     assert.equal(target.searchParams.get("order_id"), "o1");
+  });
+});
+
+describe("ports fetch refuses", () => {
+  /** A port-0 listen whose picks are `given` in turn, then `fallback` for good: the real port is never asked for. */
+  function scriptedPicks(given: readonly number[], fallback: number): { picks: () => number; portOf: (server: Server) => number } {
+    let picks = 0;
+    return {
+      picks: () => picks,
+      portOf: () => {
+        picks += 1;
+        return given[picks - 1] ?? fallback;
+      },
+    };
+  }
+
+  function stop(server: Server): Promise<void> {
+    return new Promise((resolveClose) => server.close(() => resolveClose()));
+  }
+
+  it("knows the Fetch standard's bad ports at 1024 and above, and none the services use", () => {
+    const bad = [1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080];
+    for (const port of bad) {
+      assert.equal(isFetchBadPort(port), true, String(port));
+    }
+    for (const port of [0, 1024, 4100, 4101, 4102, 4103, 5100, 49_152, 65_535]) {
+      assert.equal(isFetchBadPort(port), false, String(port));
+    }
+    assert.equal(requireFetchablePort(4100), 4100);
+    assert.equal(requireFetchablePort(0), 0, "a free port passes");
+    assert.throws(() => requireFetchablePort(6000), (error: unknown) => error instanceof RangeError && error.message === badPortMessage(6000));
+    assert.match(badPortMessage(6000), /^port 6000 is one fetch refuses to connect to \(a bad port in the Fetch standard\).*choose another port$/);
+  });
+
+  it("listens on a free port and says which", async () => {
+    const server = createServer();
+    try {
+      const port = await listen(server, 0);
+      assert.equal(server.listening, true);
+      assert.equal(port, (server.address() as { port: number }).port);
+      assert.equal(isFetchBadPort(port), false);
+    } finally {
+      await stop(server);
+    }
+  });
+
+  it("lets go of a free port fetch refuses and asks again, until it gets one fetch takes", async () => {
+    const server = createServer();
+    const script = scriptedPicks([6000, 10080], 5100);
+    try {
+      const port = await listen(server, 0, { portOf: script.portOf });
+      assert.equal(port, 5100, "the first pick fetch takes");
+      assert.equal(script.picks(), 3, "two bad picks, each let go before the next listen");
+      assert.equal(server.listening, true);
+    } finally {
+      await stop(server);
+    }
+  });
+
+  it("gives up after BAD_PORT_RETRIES more picks fetch refuses, and is left not listening", async () => {
+    const server = createServer();
+    const script = scriptedPicks([], 6000);
+    await assert.rejects(
+      listen(server, 0, { portOf: script.portOf }),
+      new RegExp(`^Error: asked ${BAD_PORT_RETRIES + 1} times for a free port and got only ports fetch refuses to connect to: 6000(, 6000)+$`),
+    );
+    assert.equal(script.picks(), BAD_PORT_RETRIES + 1);
+    assert.equal(server.listening, false);
+  });
+
+  it("refuses a bad port asked for by number at once, before anything listens, and never changes it", async () => {
+    const server = createServer();
+    const script = scriptedPicks([], 5100);
+    await assert.rejects(listen(server, 6000, { portOf: script.portOf }), (error: unknown) => error instanceof RangeError && /port 6000/.test(error.message));
+    await assert.rejects(listen(server, 10080, { portOf: script.portOf }), RangeError);
+    assert.equal(script.picks(), 0);
+    assert.equal(server.listening, false);
   });
 });
 
@@ -476,6 +559,24 @@ describe("startService", () => {
           },
         }),
         /EADDRINUSE/,
+      );
+      assert.equal(cleaned, true);
+    });
+
+    it("runs onClose and refuses a port asked for by number that fetch refuses to connect to", async () => {
+      let cleaned = false;
+      await assert.rejects(
+        startService({
+          name: "bad-port",
+          port: 6000,
+          ctx,
+          routes,
+          log: () => {},
+          onClose: () => {
+            cleaned = true;
+          },
+        }),
+        (error: unknown) => error instanceof RangeError && error.message === badPortMessage(6000),
       );
       assert.equal(cleaned, true);
     });
