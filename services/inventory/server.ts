@@ -2,6 +2,11 @@
 // `POST /reservations` takes stock or answers 409 when there is not enough,
 // `POST /reservations/:id/release` puts it back. Both take an Idempotency-Key
 // and honour `X-Hold-Reply` (see services/kit/http.ts).
+//
+// The warehouse can get deliveries: with INVENTORY_RESTOCK_BELOW set, a SKU
+// whose available stock is below it gets INVENTORY_DELIVERY_UNITS (default
+// 1000) more just before a reservation takes from it, and the service logs
+// one `stock_delivered` line. Unset, there are no deliveries.
 
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -15,6 +20,8 @@ import {
   parseObject,
   reply,
   requireStrings,
+  type Handler,
+  type LogEntry,
   type Logger,
   type Reply,
   type Result,
@@ -50,20 +57,34 @@ import {
   releaseReservation,
   reserveStock,
   seedStock,
+  type Delivery,
+  type RestockPolicy,
   type StockSeed,
 } from "./store.ts";
 
 export const DEFAULT_PORT = 4101;
 export const DEFAULT_DB_PATH = ".afterlife/services/inventory.db";
+export const INVENTORY_NAME = "inventory";
+/** A SKU whose available stock falls below this gets a delivery before its next reservation. Unset or blank: no deliveries. */
+export const RESTOCK_BELOW_ENV = "INVENTORY_RESTOCK_BELOW";
+/** How many units one delivery brings. */
+export const DELIVERY_UNITS_ENV = "INVENTORY_DELIVERY_UNITS";
+export const DEFAULT_DELIVERY_UNITS = 1000;
+/** The service's line for each delivery. */
+export const STOCK_DELIVERED_EVENT = "stock_delivered";
 
 const SEED_ERROR = 'INVENTORY_SEED must be a JSON object of SKU to stock, e.g. {"SKU-LAMP": 1000}';
+const DIGITS = /^\d+$/;
 
 export type InventoryServerOptions = ServiceOptions & {
   /** Stock for SKUs the database does not hold yet. Defaults to `INVENTORY_SEED`, else three SKUs of 1000. */
   seed?: StockSeed;
+  /** When a SKU gets a delivery before a reservation. Unset: no deliveries. */
+  restock?: RestockPolicy;
 };
 
-export type InventoryConfig = ServiceConfig & { seed: StockSeed };
+/** The service's settings; `restock` only when INVENTORY_RESTOCK_BELOW is set. */
+export type InventoryConfig = ServiceConfig & { seed: StockSeed; restock?: RestockPolicy };
 
 type ReservationRequest = { orderId: string; sku: string; quantity: number };
 
@@ -82,12 +103,17 @@ function parseReservationRequest(body: unknown): Result<ReservationRequest> {
     : invalid("quantity must be a positive integer");
 }
 
-function createReservation(ctx: IdempotencyContext, input: ReservationRequest, at: Date): Reply {
-  const outcome = reserveStock(ctx.db, {
-    id: newReservationId(),
-    ...input,
-    createdAt: at.toISOString(),
-  });
+function createReservation(
+  ctx: IdempotencyContext,
+  input: ReservationRequest,
+  at: Date,
+  restock: RestockPolicy | undefined,
+  delivered: Delivery[],
+): Reply {
+  const outcome = reserveStock(ctx.db, { id: newReservationId(), ...input, createdAt: at.toISOString() }, restock);
+  if (outcome.delivery !== undefined) {
+    delivered.push(outcome.delivery);
+  }
   if (outcome.ok) {
     return reply(201, outcome.reservation);
   }
@@ -111,13 +137,38 @@ function handleGetStock({ ctx, params }: RouteInput<IdempotencyContext>): Reply 
   return stock === undefined ? errorReply(404, "sku_not_found") : reply(200, stock);
 }
 
-const ROUTES: readonly Route<IdempotencyContext>[] = [
-  {
-    method: "POST",
-    path: "/reservations",
-    handler: idempotentEndpoint(parseReservationRequest, createReservation),
-    mutating: true,
-  },
+/** The line the service logs for a delivery: the SKU, the units that arrived, and its available stock after them. */
+export function deliveryLogEntry(delivery: Delivery): LogEntry {
+  return {
+    service: INVENTORY_NAME,
+    event: STOCK_DELIVERED_EVENT,
+    sku: delivery.sku,
+    units: delivery.units,
+    available: delivery.available,
+  };
+}
+
+/**
+ * `POST /reservations`: a reservation under its idempotency key, after the
+ * delivery `restock` calls for, if any. Each delivery is logged once the
+ * reservation's transaction has committed, so a rolled-back one is never.
+ */
+function reservationsHandler(restock: RestockPolicy | undefined, log: Logger): Handler<IdempotencyContext> {
+  return async (route) => {
+    const delivered: Delivery[] = [];
+    const handle = idempotentEndpoint(parseReservationRequest, (ctx: IdempotencyContext, input: ReservationRequest, at: Date) =>
+      createReservation(ctx, input, at, restock, delivered),
+    );
+    const answer = await handle(route);
+    for (const delivery of delivered) {
+      log(deliveryLogEntry(delivery));
+    }
+    return answer;
+  };
+}
+
+/** Every route but `POST /reservations`: none of them depends on deliveries. */
+const OTHER_ROUTES: readonly Route<IdempotencyContext>[] = [
   {
     method: "POST",
     path: "/reservations/:id/release",
@@ -129,12 +180,20 @@ const ROUTES: readonly Route<IdempotencyContext>[] = [
   { method: "GET", path: "/stock/:sku", handler: handleGetStock },
 ];
 
+/** The service's routes, with deliveries as `restock` says, logged to `log`. */
+function inventoryRoutes(restock: RestockPolicy | undefined, log: Logger): Route<IdempotencyContext>[] {
+  return [
+    { method: "POST", path: "/reservations", handler: reservationsHandler(restock, log), mutating: true },
+    ...OTHER_ROUTES,
+  ];
+}
+
 const INVENTORY: DbServiceSpec = {
-  name: "inventory",
+  name: INVENTORY_NAME,
   envPrefix: "INVENTORY",
   defaultPort: DEFAULT_PORT,
   defaultDbPath: DEFAULT_DB_PATH,
-  routes: ROUTES,
+  routes: inventoryRoutes(undefined, logLine),
   openDb: openInventoryDb,
 };
 
@@ -165,6 +224,43 @@ export function parseStockSeed(text: string | undefined): StockSeed {
   return seed;
 }
 
+/** `env[name]` as a positive integer; unset or blank gives undefined. Anything else is a RangeError naming the setting. */
+function readPositiveSetting(env: Env, name: string): number | undefined {
+  const raw = env[name]?.trim();
+  if (raw === undefined || raw === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!DIGITS.test(raw) || !Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive integer, got ${raw}`);
+  }
+  return value;
+}
+
+/**
+ * The deliveries INVENTORY_RESTOCK_BELOW and INVENTORY_DELIVERY_UNITS (default
+ * 1000) ask for; undefined, no deliveries, when INVENTORY_RESTOCK_BELOW is
+ * unset or blank. A bad value of either is a RangeError naming it, even when
+ * deliveries are off.
+ */
+export function restockPolicyFromEnv(env: Env): RestockPolicy | undefined {
+  const units = readPositiveSetting(env, DELIVERY_UNITS_ENV) ?? DEFAULT_DELIVERY_UNITS;
+  const below = readPositiveSetting(env, RESTOCK_BELOW_ENV);
+  return below === undefined ? undefined : { below, units };
+}
+
+function isPositive(value: number): boolean {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+/** `policy`, or a RangeError when its mark or its units are not positive integers. */
+export function requireRestockPolicy(policy: RestockPolicy): RestockPolicy {
+  if (!isPositive(policy.below) || !isPositive(policy.units)) {
+    throw new RangeError(`a restock policy needs a positive mark and positive units, got below ${policy.below}, units ${policy.units}`);
+  }
+  return policy;
+}
+
 function openSeededDb(path: string, seed: StockSeed): DatabaseSync {
   const db = openInventoryDb(path);
   try {
@@ -179,6 +275,9 @@ function openSeededDb(path: string, seed: StockSeed): DatabaseSync {
 /**
  * Start the inventory service on 127.0.0.1. Port 0 picks a free port. The
  * seed only adds SKUs the database lacks, so a restart keeps current stock.
+ * Deliveries come only from `options.restock`: without it there are none,
+ * whatever the environment says (inventoryConfigFromEnv and
+ * services/start-all.ts read the settings).
  */
 export async function startInventoryServer(
   options: InventoryServerOptions,
@@ -187,12 +286,24 @@ export async function startInventoryServer(
   if (!isStockSeed(seed)) {
     throw new RangeError(SEED_ERROR);
   }
-  return await startDbService({ ...INVENTORY, openDb: (path) => openSeededDb(path, seed) }, options);
+  const restock = options.restock === undefined ? undefined : requireRestockPolicy(options.restock);
+  const spec: DbServiceSpec = {
+    ...INVENTORY,
+    routes: inventoryRoutes(restock, options.log ?? logLine),
+    openDb: (path) => openSeededDb(path, seed),
+  };
+  return await startDbService(spec, options);
 }
 
-/** Settings from `PORT`, `INVENTORY_DB`, `INVENTORY_KEY_TTL_MS` and `INVENTORY_SEED`. */
+/**
+ * Settings from `PORT`, `INVENTORY_DB`, `INVENTORY_KEY_TTL_MS`,
+ * `INVENTORY_SEED`, `INVENTORY_RESTOCK_BELOW` and `INVENTORY_DELIVERY_UNITS`
+ * (restockPolicyFromEnv; `restock` is there only when deliveries are on).
+ */
 export function inventoryConfigFromEnv(env: Env): InventoryConfig {
-  return { ...serviceConfigFromEnv(env, INVENTORY), seed: parseStockSeed(env.INVENTORY_SEED) };
+  const config: InventoryConfig = { ...serviceConfigFromEnv(env, INVENTORY), seed: parseStockSeed(env.INVENTORY_SEED) };
+  const restock = restockPolicyFromEnv(env);
+  return restock === undefined ? config : { ...config, restock };
 }
 
 /** Start from environment settings, creating the database's folder, and log where it listens. */
