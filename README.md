@@ -115,6 +115,14 @@ After that it prints a JSON line each time a child starts, dies or is restarted.
 
 The Morning Report of a night covers the whole shift before it. A moment belongs to the night whose run comes next after it (`crew/night-window.ts`). So the night named `N` covers `[NIGHT_AT on N-1, NIGHT_AT on N)`, and with the default 02:00 UTC, 03:00 on Dec 19 and 01:00 on Dec 20 both belong to the night of Dec 20. Night-shift's lines, the scheduler's sweep cycles and the Night Clerk all use that one rule. Each sweep-and-resurrect cycle adds a line to `morning/resurrect-cycles-<night>.jsonl`. The report counts those resurrections with the night's own, for example "5 orders brought back: 4 by the 12 sweeps during the shift, 1 by the night's own sweep", and keeps every order a cycle quarantined in Purgatory. Every summary names its orders by id, so an order that several sweeps left alone, or that failed or was dead-lettered more than once, counts as one order. An order left alone by one sweep and brought back by a later one counts as brought back only.
 
+A dropped connection does not stop the crew. On some machines a fresh Node process's connection to 127.0.0.1 now and then times out at `connect`. So the crew's HTTP calls go through `services/kit/connect-retry.ts`: the Coroner's and the Resurrector's service clients, the Gatekeeper's SonarQube reads (SonarQube Cloud or the keyless stand-in) and the Clerk's Discord post.
+
+- A call whose connect failed never reached the service, so it is tried again, whatever its method.
+- A call whose connection was lost after sending is tried again only if it is a GET or HEAD, or carries an `idempotency-key` header. The Discord post has no key, so it is retried only when its connect failed.
+- An HTTP answer of any status, or a call whose own signal aborted, is never tried again.
+
+A call gets at most `CREW_CONNECT_RETRIES` more tries (default 3; 0 turns retries off), after about 250, 500 and 1000 ms with jitter. When they run out, the last error is thrown as it was. Each retry is one JSON line, `connect_retried`, with the service, method, path, attempt and the cause's code, and never a body or a header value. The shop's own worker and its jobs make one try per call, so the crash matrix and the outages still show how the legacy job behaves when a service is down.
+
 ## The crew
 
 | Agent | Job |
