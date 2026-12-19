@@ -1,6 +1,11 @@
 // Starts all four mock services on consecutive ports from SERVICES_BASE_PORT
 // (default 4100), each with its own database under SERVICES_DATA_DIR (default
 // `.afterlife/services`), and prints one JSON line with their URLs.
+//
+// The script reads the warehouse's deliveries from INVENTORY_RESTOCK_BELOW and
+// INVENTORY_DELIVERY_UNITS (services/inventory/server.ts) and gives them to
+// the inventory service. startAllServices without `restock`, as the crash
+// matrix and the shop's test fixture call it, starts it with no deliveries.
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -13,7 +18,8 @@ import {
   type Env,
   type ServiceOptions,
 } from "./kit/service.ts";
-import { startInventoryServer } from "./inventory/server.ts";
+import { restockPolicyFromEnv, startInventoryServer } from "./inventory/server.ts";
+import type { RestockPolicy } from "./inventory/store.ts";
 import { startMailServer } from "./mail/server.ts";
 import { startPaymentsServer } from "./payments/server.ts";
 import { startShippingServer } from "./shipping/server.ts";
@@ -32,6 +38,8 @@ export type StartAllConfig = {
   /** Port of the first service; the others follow. 0 gives every service a free port. */
   basePort: number;
   dataDir: string;
+  /** The inventory service's deliveries. Unset: none. */
+  restock?: RestockPolicy;
 };
 
 export type AllServices = {
@@ -40,7 +48,10 @@ export type AllServices = {
   close(): Promise<void>;
 };
 
-export type ServiceStarter = (options: ServiceOptions) => Promise<RunningService>;
+/** What a service is started with; only the inventory service is given `restock`. */
+export type StarterOptions = ServiceOptions & { restock?: RestockPolicy };
+
+export type ServiceStarter = (options: StarterOptions) => Promise<RunningService>;
 
 export const STARTERS: Readonly<Record<ServiceName, ServiceStarter>> = {
   payments: startPaymentsServer,
@@ -49,12 +60,23 @@ export const STARTERS: Readonly<Record<ServiceName, ServiceStarter>> = {
   mail: startMailServer,
 };
 
-/** Settings from `SERVICES_BASE_PORT` and `SERVICES_DATA_DIR`. */
+/**
+ * Settings from `SERVICES_BASE_PORT`, `SERVICES_DATA_DIR`, and the inventory's
+ * `INVENTORY_RESTOCK_BELOW` and `INVENTORY_DELIVERY_UNITS` (`restock` is there
+ * only when deliveries are on; a bad value of either is a RangeError).
+ */
 export function startAllConfigFromEnv(env: Env): StartAllConfig {
-  return {
+  const config: StartAllConfig = {
     basePort: readInteger(env, "SERVICES_BASE_PORT", DEFAULT_BASE_PORT),
     dataDir: readText(env, "SERVICES_DATA_DIR", DEFAULT_DATA_DIR),
   };
+  const restock = restockPolicyFromEnv(env);
+  return restock === undefined ? config : { ...config, restock };
+}
+
+/** The options the service `name` starts with: the inventory service also gets the deliveries, when there are any. */
+export function starterOptions(name: ServiceName, options: ServiceOptions, restock: RestockPolicy | undefined): StarterOptions {
+  return name === "inventory" && restock !== undefined ? { ...options, restock } : options;
 }
 
 /** The port of the service at `index`: consecutive from `basePort`, or free when it is 0. */
@@ -101,7 +123,7 @@ export async function startAllServices(
     for (const [index, name] of SERVICE_NAMES.entries()) {
       const port = servicePort(config.basePort, index);
       const dbPath = join(config.dataDir, `${name}.db`);
-      started.push(await starters[name]({ port, dbPath, log }));
+      started.push(await starters[name](starterOptions(name, { port, dbPath, log }, config.restock)));
     }
   } catch (error) {
     await closeAll(started);

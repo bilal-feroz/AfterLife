@@ -8,11 +8,16 @@ import { DEFAULT_KEY_TTL_MS } from "../kit/idempotency.ts";
 import { httpCaller, waitFor, type HttpCaller, type Json } from "../kit/testing.ts";
 import {
   DEFAULT_DB_PATH,
+  DEFAULT_DELIVERY_UNITS,
   DEFAULT_PORT,
+  deliveryLogEntry,
   inventoryConfigFromEnv,
   parseStockSeed,
+  requireRestockPolicy,
+  restockPolicyFromEnv,
   startInventoryFromEnv,
   startInventoryServer,
+  STOCK_DELIVERED_EVENT,
 } from "./server.ts";
 import { DEFAULT_SEED, getReservation, openInventoryDb } from "./store.ts";
 
@@ -288,6 +293,93 @@ describe("inventory seed and settings", () => {
     });
     const env = { PORT: "5", INVENTORY_DB: "/i.db", INVENTORY_KEY_TTL_MS: "1", INVENTORY_SEED: '{"Z":2}' };
     assert.deepEqual(inventoryConfigFromEnv(env), { port: 5, dbPath: "/i.db", keyTtlMs: 1, seed: { Z: 2 } });
+  });
+
+  it("reads INVENTORY_RESTOCK_BELOW and INVENTORY_DELIVERY_UNITS: no deliveries unless the mark is set, 1000 units by default", () => {
+    assert.equal(DEFAULT_DELIVERY_UNITS, 1000);
+    assert.equal(restockPolicyFromEnv({}), undefined);
+    assert.equal(restockPolicyFromEnv({ INVENTORY_RESTOCK_BELOW: "  " }), undefined, "blank is unset");
+    assert.equal(restockPolicyFromEnv({ INVENTORY_DELIVERY_UNITS: "250" }), undefined, "units alone turn nothing on");
+    assert.deepEqual(restockPolicyFromEnv({ INVENTORY_RESTOCK_BELOW: "100" }), { below: 100, units: 1000 });
+    assert.deepEqual(restockPolicyFromEnv({ INVENTORY_RESTOCK_BELOW: " 100 ", INVENTORY_DELIVERY_UNITS: "" }), { below: 100, units: 1000 });
+    assert.deepEqual(restockPolicyFromEnv({ INVENTORY_RESTOCK_BELOW: "5", INVENTORY_DELIVERY_UNITS: "250" }), { below: 5, units: 250 });
+    assert.deepEqual(inventoryConfigFromEnv({ INVENTORY_RESTOCK_BELOW: "100" }).restock, { below: 100, units: 1000 });
+    assert.equal(Object.hasOwn(inventoryConfigFromEnv({}), "restock"), false);
+  });
+
+  it("refuses a zero, negative or non-number mark or delivery size, naming the setting, even with deliveries off", () => {
+    for (const bad of ["0", "-1", "abc", "1.5", "1e3", "0x10", "+5"]) {
+      const below = { INVENTORY_RESTOCK_BELOW: bad };
+      const message = (name: string) => (error: unknown) => error instanceof RangeError && error.message === `${name} must be a positive integer, got ${bad}`;
+      assert.throws(() => restockPolicyFromEnv(below), message("INVENTORY_RESTOCK_BELOW"), bad);
+      assert.throws(() => inventoryConfigFromEnv(below), message("INVENTORY_RESTOCK_BELOW"), bad);
+      assert.throws(() => restockPolicyFromEnv({ INVENTORY_DELIVERY_UNITS: bad }), message("INVENTORY_DELIVERY_UNITS"), bad);
+      assert.throws(
+        () => restockPolicyFromEnv({ INVENTORY_RESTOCK_BELOW: "100", INVENTORY_DELIVERY_UNITS: bad }),
+        message("INVENTORY_DELIVERY_UNITS"),
+        bad,
+      );
+    }
+    assert.deepEqual(requireRestockPolicy({ below: 1, units: 1 }), { below: 1, units: 1 });
+    assert.throws(() => requireRestockPolicy({ below: 0, units: 10 }), RangeError);
+    assert.throws(() => requireRestockPolicy({ below: 10, units: 2.5 }), RangeError);
+  });
+
+  it("delivers before a reservation through HTTP when the stock is low, logs stock_delivered once, and never on a replay", async () => {
+    const dbPath = join(dir, "restock", "inventory.db");
+    const logs: LogEntry[] = [];
+    const service = await startInventoryFromEnv(
+      { PORT: "0", INVENTORY_DB: dbPath, INVENTORY_SEED: '{"Q":3}', INVENTORY_RESTOCK_BELOW: "5", INVENTORY_DELIVERY_UNITS: "20" },
+      (entry) => logs.push(entry),
+    );
+    try {
+      const http = httpCaller(service.url);
+      const order = { order_id: "o", sku: "Q", quantity: 2 };
+      assert.equal((await http.post("/reservations", order, { "Idempotency-Key": "reserve:o" })).status, 201);
+      const replayed = await http.post("/reservations", order, { "Idempotency-Key": "reserve:o" });
+      assert.equal(replayed.headers.get("idempotent-replayed"), "true");
+      assert.equal((await http.post("/reservations", { ...order, order_id: "p" })).status, 201);
+      const delivered = logs.filter((entry) => entry.event === STOCK_DELIVERED_EVENT);
+      assert.deepEqual(delivered, [{ service: "inventory", event: "stock_delivered", sku: "Q", units: 20, available: 23 }]);
+      assert.deepEqual(await http.list("/stock"), [{ sku: "Q", initial: 23, available: 19, reserved: 4 }]);
+    } finally {
+      await service.close();
+    }
+    assert.deepEqual(deliveryLogEntry({ sku: "A", units: 1, available: 2 }), {
+      service: "inventory",
+      event: "stock_delivered",
+      sku: "A",
+      units: 1,
+      available: 2,
+    });
+  });
+
+  it("delivers nothing without a restock policy, whatever the environment says, and refuses a bad policy", async () => {
+    const logs: LogEntry[] = [];
+    const before = process.env.INVENTORY_RESTOCK_BELOW;
+    process.env.INVENTORY_RESTOCK_BELOW = "100";
+    try {
+      const service = await startInventoryServer({ port: 0, dbPath: join(dir, "off.db"), seed: { Q: 1 }, log: (entry) => logs.push(entry) });
+      try {
+        const http = httpCaller(service.url);
+        assert.equal((await http.post("/reservations", { order_id: "o", sku: "Q", quantity: 1 })).status, 201);
+        assert.equal((await http.post("/reservations", { order_id: "p", sku: "Q", quantity: 1 })).status, 409);
+        assert.deepEqual(await http.list("/stock"), [{ sku: "Q", initial: 1, available: 0, reserved: 1 }]);
+      } finally {
+        await service.close();
+      }
+    } finally {
+      if (before === undefined) {
+        delete process.env.INVENTORY_RESTOCK_BELOW;
+      } else {
+        process.env.INVENTORY_RESTOCK_BELOW = before;
+      }
+    }
+    assert.equal(logs.filter((entry) => entry.event === STOCK_DELIVERED_EVENT).length, 0);
+    await assert.rejects(
+      startInventoryServer({ port: 0, dbPath: join(dir, "bad-policy.db"), restock: { below: -1, units: 10 }, log: () => {} }),
+      RangeError,
+    );
   });
 
   it("starts from the environment and logs where it listens", async () => {

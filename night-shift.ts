@@ -18,6 +18,11 @@
 // minute after that with the services' last death's cause. SIGINT or SIGTERM
 // still stops everything while it waits.
 //
+// The shop's warehouse gets deliveries all night: unless night-shift's own
+// environment sets INVENTORY_RESTOCK_BELOW, the children get it at
+// NIGHT_RESTOCK_BELOW (100), so a SKU below 100 units gets
+// INVENTORY_DELIVERY_UNITS (default 1000) more before its next reservation.
+//
 // A child that dies is started again after a capped backoff:
 // NIGHT_SHIFT_RESTART_MS (default 1 s), doubled for every quick death in a row,
 // at most NIGHT_SHIFT_RESTART_CAP_MS (default 60 s). A child that ran for
@@ -77,6 +82,8 @@ import {
   type Logger,
 } from "./services/kit/http.ts";
 import { isMainModule, readInteger, readText, type Env } from "./services/kit/service.ts";
+import { RESTOCK_BELOW_ENV, restockPolicyFromEnv } from "./services/inventory/server.ts";
+import type { RestockPolicy } from "./services/inventory/store.ts";
 import { DEFAULT_BASE_PORT, DEFAULT_DATA_DIR, SERVICE_NAMES, type ServiceUrls } from "./services/start-all.ts";
 import { now as shopNow } from "./shop/clock.ts";
 import { DEFAULT_SHOP_DB } from "./shop/worker.ts";
@@ -97,6 +104,12 @@ export const DEFAULT_RESTART_CAP_MS = 60_000;
 /** A child that ran this long before it died was healthy: its next restart waits the shortest time again. */
 export const HEALTHY_AFTER_MS = 60_000;
 export const DEFAULT_STOP_GRACE_MS = 10_000;
+/**
+ * The INVENTORY_RESTOCK_BELOW the night's children get when night-shift's own
+ * environment does not set it: a SKU below 100 units gets a delivery, so a
+ * long night never runs out of stock.
+ */
+export const NIGHT_RESTOCK_BELOW = 100;
 /** How often night-shift asks a child that is not ready yet whether it is. */
 export const DEFAULT_READY_POLL_MS = 200;
 /** How often night-shift says, in the night's log, that it is still waiting for a child. */
@@ -161,6 +174,8 @@ export type NightShiftConfig = {
   timeZone: string;
   /** NIGHT_AT, in milliseconds after midnight UTC: which night each of night-shift's lines belongs to. */
   nightAtMs: number;
+  /** The warehouse's deliveries, as the services get them (withNightRestock); undefined when turned off with a blank value. */
+  restock: RestockPolicy | undefined;
   policy: RestartPolicy;
   graceMs: number;
 };
@@ -247,9 +262,20 @@ export function requireFixedBasePort(basePort: number): number {
 }
 
 /**
+ * `env` with INVENTORY_RESTOCK_BELOW at NIGHT_RESTOCK_BELOW when it does not
+ * set it at all; a value it sets, a blank one included (no deliveries), is
+ * passed through unchanged.
+ */
+export function withNightRestock(env: Env): Env {
+  return env[RESTOCK_BELOW_ENV] === undefined ? { ...env, [RESTOCK_BELOW_ENV]: String(NIGHT_RESTOCK_BELOW) } : env;
+}
+
+/**
  * Settings from AFTERLIFE_LIVE (checked here, so a typo stops night-shift at
  * once), SHOP_DB, SERVICES_BASE_PORT, SERVICES_DATA_DIR, AFTERLIFE_TZ,
- * NIGHT_AT, NIGHT_SHIFT_RESTART_MS, NIGHT_SHIFT_RESTART_CAP_MS and
+ * NIGHT_AT, INVENTORY_RESTOCK_BELOW and INVENTORY_DELIVERY_UNITS (checked here
+ * too, as the services will read them, with withNightRestock's default),
+ * NIGHT_SHIFT_RESTART_MS, NIGHT_SHIFT_RESTART_CAP_MS and
  * NIGHT_SHIFT_STOP_GRACE_MS. Relative paths are taken from `root`.
  */
 export function nightShiftConfigFromEnv(env: Env, root: string): NightShiftConfig {
@@ -264,15 +290,20 @@ export function nightShiftConfigFromEnv(env: Env, root: string): NightShiftConfi
     runsDir: join(root, RUNS_DIR),
     timeZone: afterlifeTimeZone(env),
     nightAtMs: nightAtMsFromEnv(env),
+    restock: restockPolicyFromEnv(withNightRestock(env)),
     policy: restartPolicyFromEnv(env),
     graceMs: readInteger(env, STOP_GRACE_ENV, DEFAULT_STOP_GRACE_MS),
   };
 }
 
-/** Every child's environment: ours, with the one shop database and the services' URLs, and without DROPPED_CHILD_ENV. */
+/**
+ * Every child's environment: ours, with the one shop database and the
+ * services' URLs, deliveries on unless ours says otherwise (withNightRestock),
+ * and without DROPPED_CHILD_ENV.
+ */
 export function childEnv(base: Env, config: NightShiftConfig): Env {
   const env: Env = {
-    ...base,
+    ...withNightRestock(base),
     ...shopEnv({ services: config.urls, dbPath: config.shopDb }),
     SERVICES_BASE_PORT: String(config.basePort),
     SERVICES_DATA_DIR: config.servicesDataDir,
@@ -1049,7 +1080,7 @@ export async function runNightShift(options: NightShiftOptions): Promise<NightSh
 // ---------------------------------------------------------------------------
 // The script
 
-/** Night-shift's first JSON line: how the crew runs, and where every log is. */
+/** Night-shift's first JSON line: how the crew runs, where every log is, and the warehouse's deliveries (null when off). */
 export function startedLine(config: NightShiftConfig, children: readonly ChildSpec[]): LogEntry {
   const paths = nightLogPaths(config.runsDir);
   return ownLine("night_shift_started", {
@@ -1059,6 +1090,7 @@ export function startedLine(config: NightShiftConfig, children: readonly ChildSp
     child_logs: Object.fromEntries(children.map((child) => [child.name, childLogPath(config.runsDir, child.name)])),
     shop_db: config.shopDb,
     services: config.urls,
+    restock: config.restock ?? null,
   });
 }
 

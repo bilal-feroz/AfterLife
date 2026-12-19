@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Manifest } from "../coroner/manifest.ts";
+import type { CoronerClass } from "../coroner/rules.ts";
 import type { GateRecord } from "../gatekeeper/gate.ts";
+import { DEFAULT_NIGHT_AT_MS } from "../night-window.ts";
 import {
   assembleFacts,
   billOf,
@@ -12,6 +15,7 @@ import {
   checkMatrix,
   checkResurrection,
   costLabelOf,
+  cyclesWord,
   eventKey,
   gateProblems,
   gatherFacts,
@@ -26,14 +30,20 @@ import {
   parseEventLog,
   problemOfEvent,
   purgatoryOf,
+  purgatoryWithCycles,
   rulesFixed,
   surgeryOf,
   timeOfDeathOf,
   triageOf,
+  type CycleLog,
+  type CycleRecord,
   type NightEvent,
   type NightFacts,
+  type PurgatoryOrder,
+  type ResurrectionFacts,
   type SourceFile,
 } from "./facts.ts";
+import { coroner } from "./renderers/coroner.ts";
 import {
   FIXTURE_NIGHT,
   eventLine,
@@ -605,5 +615,141 @@ describe("from the files to the facts", () => {
         ["afterlife-omega", false, null, null],
       ],
     );
+  });
+});
+
+describe("Purgatory after the shift's sweep cycles", () => {
+  /** An order a sweep cycle left for a person. */
+  function waiting(orderId: string, evidence = "payments list API unreachable: payments service replied 503"): PurgatoryOrder {
+    return { orderId, class: "QUARANTINE", evidence, check: "look up the order's charges, stock and shipment by hand" };
+  }
+
+  /** One sweep cycle at `at`: what its sweep left in Purgatory, and what its drain brought back. */
+  function cycleAt(at: string, purgatory: PurgatoryOrder[], resurrected: string[] = []): CycleRecord {
+    return {
+      at,
+      resurrected: resurrected.length,
+      byClass: resurrected.length === 0 ? {} : { RESUME: resurrected.length },
+      skipped: 0,
+      failed: 0,
+      deadLettered: 0,
+      moneyProtectedCents: 0,
+      orders: { resurrected, skipped: [], failed: [], deadLettered: [] },
+      purgatory,
+    };
+  }
+
+  function cyclesOf(...records: CycleRecord[]): CycleLog {
+    return { path: "morning/resurrect-cycles-2026-12-18.jsonl", records, unreadableLines: 0 };
+  }
+
+  /** The night's own resurrect step, bringing back `orderIds`. */
+  function ownBack(...orderIds: string[]): ResurrectionFacts {
+    return {
+      resurrected: orderIds.length,
+      byClass: { RESUME: orderIds.length },
+      skipped: 0,
+      failed: 0,
+      deadLettered: 0,
+      moneyProtectedCents: 0,
+      orders: { resurrected: orderIds, skipped: [], failed: [], deadLettered: [] },
+    };
+  }
+
+  /** The night's manifest, classing each order as given. */
+  function manifestOf(...entries: [string, CoronerClass][]): Manifest {
+    return {
+      night: FIXTURE_NIGHT,
+      generatedAt: "2026-12-18T02:01:00.000Z",
+      counts: { RESUME: 0, SAFE_EXECUTE: 0, WAIT_RECHECK: 0, RECONCILE: 0, QUARANTINE: 0 },
+      entries: entries.map(([orderId, kind]) => ({
+        orderId,
+        class: kind,
+        reasons: [`the night's sweep classed ${orderId} ${kind}`],
+        confirmedSteps: {},
+        evidence: [],
+        explanation: `Order ${orderId} is ${kind}.`,
+      })),
+    };
+  }
+
+  const ids = (orders: readonly PurgatoryOrder[] | null): string[] | null => orders?.map((order) => order.orderId) ?? null;
+
+  it("comes out empty for the 2026-12-19 shift, whose quarantined order the night's own sweep brought back, and still counts 2 brought back", async () => {
+    // Copied unchanged from runs/2026-12-19-keyless-shift/morning/.
+    const morning = join(import.meta.dirname, "fixtures", "keyless-shift-2026-12-19");
+    const empty = mkdtempSync(join(tmpdir(), "afterlife-clerk-shift-1219-"));
+    try {
+      const facts = await gatherFacts("2026-12-19", { morning, gate: join(empty, "gate"), runs: join(empty, "runs") }, DEFAULT_NIGHT_AT_MS);
+      assert.deepEqual(facts.purgatory, []);
+      assert.equal(facts.resurrection?.resurrected, 2);
+      assert.deepEqual(facts.resurrection?.orders?.resurrected, ["ord_1_001242", "ord_1_000449"]);
+      assert.equal(facts.resurrection?.skipped, 0, "left alone by a cycle, then brought back");
+      assert.equal(facts.resurrection?.parts?.cycleCount, 13);
+      const markdown = coroner.render(facts, { timeZone: "Asia/Kolkata" }).markdown;
+      const start = markdown.indexOf("## Purgatory: needs you\n");
+      const end = markdown.indexOf("\n## ", start + 1);
+      const purgatory = markdown.slice(start, end === -1 ? undefined : end);
+      assert.ok(start !== -1, markdown);
+      assert.match(purgatory, /Nobody in purgatory/);
+      assert.doesNotMatch(purgatory, /ord_1_001242/);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it("lets an order a later cycle brought back leave Purgatory, by the cycles' times and not their order in the file", () => {
+    const quarantined = cycleAt("2026-12-17T08:20:00.000Z", [waiting("ord_a")]);
+    const broughtBack = cycleAt("2026-12-17T08:50:00.000Z", [], ["ord_a"]);
+    assert.deepEqual(purgatoryWithCycles(manifestOf(), cyclesOf(quarantined, broughtBack)), []);
+    assert.deepEqual(purgatoryWithCycles(manifestOf(), cyclesOf(broughtBack, quarantined)), [], "the later cycle by its time");
+    assert.deepEqual(
+      ids(purgatoryWithCycles(manifestOf(), cyclesOf(cycleAt("2026-12-17T07:00:00.000Z", [], ["ord_a"]), quarantined))),
+      ["ord_a"],
+      "brought back before the cycle that quarantined it is no help",
+    );
+  });
+
+  it("lets an order the night's own resurrect step brought back leave Purgatory, as it runs after every cycle", () => {
+    const cycles = cyclesOf(cycleAt("2026-12-17T08:20:00.000Z", [waiting("ord_a"), waiting("ord_b")]));
+    assert.deepEqual(ids(purgatoryWithCycles(manifestOf(), cycles, ownBack("ord_a"))), ["ord_b"]);
+    assert.equal(purgatoryWithCycles(null, cyclesOf(cycleAt("2026-12-17T08:20:00.000Z", [waiting("ord_a")])), ownBack("ord_a")), null, "nothing left, and no manifest to say who else waits");
+    const unnamed: ResurrectionFacts = { ...ownBack(), resurrected: 1, orders: undefined };
+    assert.deepEqual(ids(purgatoryWithCycles(manifestOf(), cycles, unnamed)), ["ord_a", "ord_b"], "a summary without ids settles nothing");
+  });
+
+  it("lets an order the manifest classes as one the crew can bring back leave Purgatory, and lists the manifest's own Purgatory once", () => {
+    const cycles = cyclesOf(cycleAt("2026-12-17T08:20:00.000Z", [waiting("ord_a"), waiting("ord_b"), waiting("ord_c"), waiting("ord_q")]));
+    const manifest = manifestOf(["ord_a", "RESUME"], ["ord_b", "SAFE_EXECUTE"], ["ord_c", "WAIT_RECHECK"], ["ord_q", "QUARANTINE"]);
+    const orders = purgatoryWithCycles(manifest, cycles);
+    assert.deepEqual(ids(orders), ["ord_q"]);
+    assert.equal(orders?.[0]?.evidence, "the night's sweep classed ord_q QUARANTINE", "the manifest's own word on it");
+  });
+
+  it("keeps an order quarantined, brought back, then quarantined again by a later cycle, with its latest entry", () => {
+    const cycles = cyclesOf(
+      cycleAt("2026-12-17T05:20:00.000Z", [waiting("ord_a", "the first outage")]),
+      cycleAt("2026-12-17T05:50:00.000Z", [], ["ord_a"]),
+      cycleAt("2026-12-17T06:20:00.000Z", [waiting("ord_a", "the second outage")]),
+    );
+    const orders = purgatoryWithCycles(manifestOf(), cycles);
+    assert.deepEqual(ids(orders), ["ord_a"]);
+    assert.equal(orders?.[0]?.evidence, "the second outage");
+  });
+
+  it("keeps an order a cycle quarantined that nothing later mentions, as before, with or without a manifest", () => {
+    const cycles = cyclesOf(
+      cycleAt("2026-12-17T05:20:00.000Z", [waiting("ord_a")]),
+      cycleAt("2026-12-17T05:50:00.000Z", [], ["ord_other"]),
+    );
+    assert.deepEqual(ids(purgatoryWithCycles(manifestOf(["ord_other", "RESUME"]), cycles, ownBack("ord_other"))), ["ord_a"]);
+    assert.deepEqual(ids(purgatoryWithCycles(null, cycles)), ["ord_a"]);
+    assert.equal(purgatoryWithCycles(null, null), null);
+    assert.deepEqual(purgatoryWithCycles(manifestOf(), null), []);
+  });
+
+  it("reads a cycle's Purgatory before what its own drain brought back", () => {
+    const word = cyclesWord([cycleAt("2026-12-17T05:20:00.000Z", [waiting("ord_a")], ["ord_a"])]);
+    assert.deepEqual([...word], [["ord_a", null]]);
   });
 });

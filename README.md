@@ -103,6 +103,8 @@ Without `--clean` the clone is kept for inspection, with its night log and its M
 - the outage generator: one outage about every 45 minutes (`OUTAGE_EVERY_MS`; 300000 gives one about every 5 minutes). It picks the oldest PENDING order but does not claim it, so the traffic's workers often take that order while the outage's own worker is still starting. That worker then finds the order taken and leaves it alone, and only then does the outage try the next PENDING order, up to `OUTAGE_ORDER_ATTEMPTS` orders in all (default 10), logging `outage_retried` and still counting as one outage;
 - the crew's scheduler: the sweep-and-resurrect cycle every 30 minutes (`SWEEP_EVERY_MS`), and the full night once per night window (`NIGHT_AT`, default 02:00 UTC). A night not yet run for the current window starts at once.
 
+The shop's warehouse gets deliveries. Whenever a SKU's available stock is below `INVENTORY_RESTOCK_BELOW`, a delivery of `INVENTORY_DELIVERY_UNITS` (default 1000) arrives just before its next reservation, and the inventory service logs `stock_delivered`. Night-shift turns this on at 100 (unless you set `INVENTORY_RESTOCK_BELOW` yourself), so a long night never runs dry. The 2026-12-19 shift, run before this change, ran out of stock after about 6 hours. The services on their own, the crash matrix and the tests have no deliveries.
+
 The crew is keyless unless `AFTERLIFE_LIVE=1`. Night-shift prints one JSON line, `night_shift_started`, with the mode and where every log is:
 
 - `runs/night-shift.log` and `runs/night-shift.jsonl`: the night's log. It holds:
