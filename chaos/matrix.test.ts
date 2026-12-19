@@ -10,7 +10,7 @@ import { startShopFixture, type ShopFixture } from "../shop/testing.ts";
 import type { CrashPointName } from "./crashpoints.ts";
 import type { CrashJob } from "./harness.ts";
 import { brokenInvariants } from "./invariants.ts";
-import { afterlifeOmegaJob, legacyJob, naiveOmegaJob } from "./jobs.ts";
+import { afterlifeOmegaJob, legacyJob } from "./jobs.ts";
 import {
   cellName,
   cellOrder,
@@ -172,7 +172,9 @@ describe("matrix cells", () => {
 
 // Real kills. The full matrix (every job at every point) is `node chaos/matrix-cli.ts`;
 // here each job runs at the points that show its column's shape, to keep CI fast.
-// The legacy job is also killed at every point in harness.test.ts.
+// The legacy job is also killed at every point in harness.test.ts. naive-omega's
+// column is tested next to the job, in shop/jobs/durable/fulfil-order.naive.test.ts,
+// a file the Surgeon may change: a surgery that fixes the job updates it there.
 describe("runMatrix with real kills", () => {
   let fixture: ShopFixture;
 
@@ -199,32 +201,6 @@ describe("runMatrix with real kills", () => {
     assert.deepEqual(
       rows.map((cell) => cell.duplicateShipments),
       [0, 0],
-    );
-  });
-
-  it("naive-omega is red only where an effect lands before its checkpoint: it charges or ships twice", async () => {
-    const rows = await run(naiveOmegaJob, [
-      "after-reserve",
-      "after-charge-before-ack",
-      "after-charge",
-      "after-shipment-before-ack",
-    ]);
-
-    assert.deepEqual(
-      redPoints(rows, "naive-omega"),
-      ["after-charge-before-ack", "after-shipment-before-ack"],
-      summary(rows),
-    );
-    assert.ok(rows.every((cell) => cell.killed), summary(rows));
-    assert.deepEqual(brokenInvariants(rows[1]?.invariants ?? []), ["charge-at-most-once"]);
-    assert.deepEqual(brokenInvariants(rows[3]?.invariants ?? []), ["ship-at-most-once"]);
-    assert.deepEqual(
-      rows.map((cell) => cell.duplicateChargeCents),
-      [0, MATRIX_ORDER.amountCents, 0, 0],
-    );
-    assert.deepEqual(
-      rows.map((cell) => cell.duplicateShipments),
-      [0, 0, 0, 1],
     );
   });
 
