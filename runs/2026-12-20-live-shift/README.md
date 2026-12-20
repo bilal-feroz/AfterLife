@@ -58,13 +58,13 @@ The night's report counts 15 outages. The 16th came at 06:13, after the night, s
 - **Not rescued:** `ord_1_001420` was stuck at 05:44 and was only 20 minutes old at the night's sweep.
   - A sweep counts an order as stuck after 30 minutes (`CORONER_STUCK_AFTER_MS`), so the night left it for the next cycle, due at 06:34.
   - The run was stopped at 06:15, before that cycle, so the order is still stuck in this run.
-  - The Morning Report does not mention it. That is a gap in the report, not in these logs.
+  - The Morning Report does not mention it. That is a gap in the report, not in these logs. Tirion fixed it afterwards, and [the re-filed report](../2026-12-20-live-shift-refiled) names the order.
 
 ### The crash matrix
 
 Two of the 21 cells could not run: `afterlife-omega` at `after-email` and `legacy` at `before-done`. Both failed with `fetch failed`.
 - **Cause:** this laptop's loopback dropped about 1 connection in 10 that night.
-- **How it shows:** the matrix counts a cell that could not run as red. That is why the report shows the reference port red at 1. It also lists both cells under "What went wrong".
+- **How it shows:** the matrix counts a cell that could not run as red. That is why the report shows the reference port red at 1. It also lists both cells under "What went wrong". The fixed Night Clerk counts them apart from red: see [the re-filed report](../2026-12-20-live-shift-refiled).
 - **The gate's own run:** the matrix the Gatekeeper ran on pull request #20's branch was green.
 
 ## The files
