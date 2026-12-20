@@ -7,22 +7,25 @@ import type { AgentWorkflowCheckpoint, AgentWorkflowStreamEvent } from "@future-
 import { CRASH_POINT_ENV, type CrashPointName, type CrashpointHooks, type PausePoint } from "../../../chaos/crashpoints.ts";
 import { brokenInvariants } from "../../../chaos/invariants.ts";
 import { naiveOmegaJob } from "../../../chaos/jobs.ts";
-import { MATRIX_ORDER, redPoints, runMatrix, type MatrixRow } from "../../../chaos/matrix.ts";
-import { getOrder, insertOrder, listEvents, setStatus, type NewOrder } from "../../db.ts";
+import { redPoints, runMatrix, type MatrixRow } from "../../../chaos/matrix.ts";
+import type { CallOptions, ServiceClients } from "../../clients.ts";
+import { getOrder, insertOrder, listEvents, setStatus, type NewOrder, type Order } from "../../db.ts";
 import { startShopFixture, type ShopFixture } from "../../testing.ts";
+import { confirmationEmail, legacyChargeRequest } from "../legacy/fulfil-order.ts";
 import {
   checkpointSaver,
   fulfilOrderNaive,
   NAIVE_ACTOR,
   NAIVE_STEPS,
   NAIVE_WORKFLOW_ID,
+  naiveCallOptions,
   naiveCheckpointPath,
   naiveWorkflow,
   orderIdOf,
   readCheckpoint,
   writeCheckpoint,
 } from "./fulfil-order.naive.ts";
-import { durableDirFor, type DurableJobContext } from "./kit.ts";
+import { durableDirFor, requireOrder, type DurableJobContext } from "./kit.ts";
 
 const ORDER: NewOrder = {
   id: "ord_1",
@@ -45,6 +48,17 @@ const CHECKPOINT: AgentWorkflowCheckpoint = {
   state: { input: { orderId: "ord_1" } },
 };
 
+type Arrival = { arrive: () => void; reached: Promise<void> };
+
+/** `reached` resolves once `arrive` is called. */
+function arrival(): Arrival {
+  let arrive: () => void = () => {};
+  const reached = new Promise<void>((resolve) => {
+    arrive = resolve;
+  });
+  return { arrive, reached };
+}
+
 type Stop = { hooks: CrashpointHooks; reached: Promise<void> };
 
 /**
@@ -53,13 +67,34 @@ type Stop = { hooks: CrashpointHooks; reached: Promise<void> };
  * once the job is there.
  */
 function stopAt(point: PausePoint): Stop {
-  let arrive: () => void = () => {};
-  const reached = new Promise<void>((resolve) => {
-    arrive = resolve;
-  });
+  const { arrive, reached } = arrival();
   return {
     hooks: { env: { [CRASH_POINT_ENV]: point }, write: () => arrive(), hold: () => new Promise<void>(() => {}) },
     reached,
+  };
+}
+
+/** A service call with an effect: one input and call options. */
+type EffectCall<I, R> = (input: I, options?: CallOptions) => Promise<R>;
+
+/**
+ * `call`, but its reply is lost, as when the job is killed after the effect
+ * and before the ack: the effect lands, `landed` is called, and the call never
+ * returns, so its step is never checkpointed.
+ */
+function losingReply<I, R>(call: EffectCall<I, R>, landed: () => void): EffectCall<I, R> {
+  return async (input, options) => {
+    await call(input, options);
+    landed();
+    return await new Promise<R>(() => {});
+  };
+}
+
+/** `call`, recording the idempotency key of every call it makes (`none` when it sends none). */
+function recordingKeys<I, R>(call: EffectCall<I, R>, keys: string[]): EffectCall<I, R> {
+  return async (input, options) => {
+    keys.push(options?.idempotencyKey ?? "none");
+    return await call(input, options);
   };
 }
 
@@ -95,6 +130,27 @@ describe("orderIdOf", () => {
     assert.throws(() => orderIdOf({}), /orderId must be a non-empty string/);
     assert.throws(() => orderIdOf({ orderId: "" }), /orderId/);
     assert.throws(() => orderIdOf({ orderId: 7 }), /orderId/);
+  });
+});
+
+describe("naiveCallOptions", () => {
+  const order: Order = {
+    ...ORDER,
+    status: "PENDING",
+    fence: 0,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+
+  it("sends an idempotency key derived from the step and the order id", () => {
+    assert.deepEqual(naiveCallOptions("charge_card", order), { idempotencyKey: "charge_card:ord_1" });
+  });
+
+  it("keeps the key alongside other options, such as a held reply", () => {
+    assert.deepEqual(naiveCallOptions("create_shipment", order, { holdReply: "crash-1" }), {
+      idempotencyKey: "create_shipment:ord_1",
+      holdReply: "crash-1",
+    });
   });
 });
 
@@ -209,6 +265,79 @@ describe("fulfilOrderNaive", () => {
     );
   });
 
+  /** Start a run with `clients`, one of which loses its reply; resolve once that call's effect has landed. */
+  async function runUntilReplyLost(clients: ServiceClients, lost: Promise<void>): Promise<void> {
+    fulfilOrderNaive({ ...ctx(), clients }, ORDER.id).catch(() => {});
+    await lost;
+  }
+
+  it("charges once when the charge's reply is lost and the step runs again on resume", async () => {
+    insertOrder(fixture.db, ORDER);
+    const lost = arrival();
+    const { payments } = fixture.clients;
+    await runUntilReplyLost(
+      { ...fixture.clients, payments: { ...payments, createCharge: losingReply(payments.createCharge, lost.arrive) } },
+      lost.reached,
+    );
+    assert.deepEqual(await counts(ORDER.id), [1, 1, 0, 0]);
+
+    const outcome = await fulfilOrderNaive(ctx(), ORDER.id);
+
+    assert.deepEqual(outcome, { orderId: "ord_1", status: "DONE" });
+    assert.deepEqual(await counts(ORDER.id), [1, 1, 1, 1]);
+  });
+
+  it("ships once when the shipment's reply is lost and the step runs again on resume", async () => {
+    insertOrder(fixture.db, ORDER);
+    const lost = arrival();
+    const { shipping } = fixture.clients;
+    await runUntilReplyLost(
+      { ...fixture.clients, shipping: { ...shipping, createShipment: losingReply(shipping.createShipment, lost.arrive) } },
+      lost.reached,
+    );
+    assert.deepEqual(await counts(ORDER.id), [1, 1, 1, 0]);
+
+    const outcome = await fulfilOrderNaive(ctx(), ORDER.id);
+
+    assert.deepEqual(outcome, { orderId: "ord_1", status: "DONE" });
+    assert.deepEqual(await counts(ORDER.id), [1, 1, 1, 1]);
+  });
+
+  it("looks before it acts: what an earlier attempt already made is reused, not made again", async () => {
+    insertOrder(fixture.db, ORDER);
+    const order = requireOrder(fixture.db, ORDER.id);
+    const { inventory, payments, shipping, mail } = fixture.clients;
+    const reservation = await inventory.reserve({ order_id: ORDER.id, sku: ORDER.sku, quantity: ORDER.quantity });
+    const { charge } = await payments.createCharge(legacyChargeRequest(order, { tagCharges: true }));
+    const shipment = await shipping.createShipment({ order_id: ORDER.id, address: ORDER.address });
+    const message = await mail.sendMessage(confirmationEmail(order));
+
+    const outcome = await fulfilOrderNaive(ctx(), ORDER.id);
+
+    assert.deepEqual(outcome, { orderId: "ord_1", status: "DONE" });
+    assert.deepEqual((await inventory.listReservations(ORDER.id)).map((held) => held.id), [reservation.id]);
+    assert.deepEqual((await payments.listCharges({ order_id: ORDER.id })).map((made) => made.id), [charge.id]);
+    assert.deepEqual((await shipping.listShipments(ORDER.id)).map((made) => made.id), [shipment.id]);
+    assert.deepEqual((await mail.listMessages(ORDER.id)).map((sent) => sent.id), [message.id]);
+  });
+
+  it("sends an idempotency key derived from the order id with every call that has an effect", async () => {
+    insertOrder(fixture.db, ORDER);
+    const keys: string[] = [];
+    const { inventory, payments, shipping, mail } = fixture.clients;
+    const clients: ServiceClients = {
+      inventory: { ...inventory, reserve: recordingKeys(inventory.reserve, keys) },
+      payments: { ...payments, createCharge: recordingKeys(payments.createCharge, keys) },
+      shipping: { ...shipping, createShipment: recordingKeys(shipping.createShipment, keys) },
+      mail: { ...mail, sendMessage: recordingKeys(mail.sendMessage, keys) },
+    };
+
+    const outcome = await fulfilOrderNaive({ ...ctx(), clients }, ORDER.id);
+
+    assert.deepEqual(outcome, { orderId: "ord_1", status: "DONE" });
+    assert.deepEqual(keys, ["reserve_stock:ord_1", "charge_card:ord_1", "create_shipment:ord_1", "send_email:ord_1"]);
+  });
+
   it("marks the order FAILED and undoes nothing when a step fails", async () => {
     insertOrder(fixture.db, { ...ORDER, address: "" });
     const outcome = await fulfilOrderNaive(ctx(), ORDER.id);
@@ -241,6 +370,10 @@ describe("fulfilOrderNaive", () => {
   });
 });
 
+function killedWithoutDuplicates(cell: MatrixRow): boolean {
+  return cell.killed && cell.duplicateChargeCents === 0 && cell.duplicateShipments === 0;
+}
+
 /** Every cell's point, whether it was green, and why it was red, for a readable failure. */
 function matrixSummary(rows: readonly MatrixRow[]): string {
   return JSON.stringify(
@@ -256,8 +389,9 @@ function matrixSummary(rows: readonly MatrixRow[]): string {
 
 // The job's own column of the crash matrix, with real kills. It lives with the
 // job, in a file the Surgeon may change, so a surgery that fixes the port updates
-// this expectation in the same pull request. On main the naive port stays red at
-// these two crash points: that contrast is what the crash matrix shows.
+// this expectation in the same pull request. The port used to charge or ship
+// twice when a reply was lost; each step now looks before it acts and sends an
+// idempotency key, so every crash point is green.
 describe("the naive port in the crash matrix", () => {
   let fixture: ShopFixture;
 
@@ -273,24 +407,17 @@ describe("the naive port in the crash matrix", () => {
     return runMatrix({ jobs: [naiveOmegaJob], points, services: fixture.urls, dir: join(fixture.dir, "cells"), log: () => {} });
   }
 
-  it("naive-omega is red only where an effect lands before its checkpoint: it charges or ships twice", async () => {
+  it("naive-omega is green up to the shipment, lost replies included: it charges and ships once", async () => {
     const rows = await run(["after-reserve", "after-charge-before-ack", "after-charge", "after-shipment-before-ack"]);
 
-    assert.deepEqual(
-      redPoints(rows, "naive-omega"),
-      ["after-charge-before-ack", "after-shipment-before-ack"],
-      matrixSummary(rows),
-    );
-    assert.ok(rows.every((cell) => cell.killed), matrixSummary(rows));
-    assert.deepEqual(brokenInvariants(rows[1]?.invariants ?? []), ["charge-at-most-once"]);
-    assert.deepEqual(brokenInvariants(rows[3]?.invariants ?? []), ["ship-at-most-once"]);
-    assert.deepEqual(
-      rows.map((cell) => cell.duplicateChargeCents),
-      [0, MATRIX_ORDER.amountCents, 0, 0],
-    );
-    assert.deepEqual(
-      rows.map((cell) => cell.duplicateShipments),
-      [0, 0, 0, 1],
-    );
+    assert.deepEqual(redPoints(rows, "naive-omega"), [], matrixSummary(rows));
+    assert.ok(rows.every(killedWithoutDuplicates), matrixSummary(rows));
+  });
+
+  it("naive-omega is green from the shipment to the end", async () => {
+    const rows = await run(["after-shipment", "after-email", "before-done"]);
+
+    assert.deepEqual(redPoints(rows, "naive-omega"), [], matrixSummary(rows));
+    assert.ok(rows.every(killedWithoutDuplicates), matrixSummary(rows));
   });
 });

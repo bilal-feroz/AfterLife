@@ -1,9 +1,15 @@
 // The order job ported to an Omega workflow the way most teams would port it
 // first (Omega cookbook recipe 39): one tool step per external call, a
 // checkpoint after every step, and a resume from the last checkpoint after a
-// crash. It calls the services exactly like the legacy job: no idempotency
-// keys and no look before acting. Every deliberate flaw is marked `NAIVE:`;
+// crash. Every deliberate flaw left is marked `NAIVE:`;
 // shop/jobs/durable/fulfil-order.ts is the port that fixes them.
+//
+// The step that was running when the process died runs again on resume, so
+// each step runs at least once, made safe by idempotency keys and by the
+// steps themselves: each effect step first looks for what it would make
+// (`GET ...?order_id=`, the consistent list APIs) and acts only when nothing
+// is there, and every call sends an idempotency key `<step>:<orderId>`, so a
+// call whose reply was lost is replayed by the service instead of done twice.
 //
 // The runner writes nothing to disk itself. Each `workflow.checkpointed`
 // event is written from the awaited onEvent handler, to a temp file that is
@@ -35,10 +41,13 @@ import {
   type ToolDefinition,
 } from "@future-agi/omega-core";
 import { crashpoint, holdReplyAt } from "../../../chaos/crashpoints.ts";
+import { inTransaction } from "../../../services/kit/db.ts";
 import { logLine } from "../../../services/kit/http.ts";
 import { isMainModule } from "../../../services/kit/service.ts";
+import type { CallOptions } from "../../clients.ts";
 import { recordEvent, setStatus, type Order } from "../../db.ts";
 import { confirmationEmail, legacyChargeRequest, type LegacyFlags } from "../legacy/fulfil-order.ts";
+import { idempotencyKeyFor } from "./fulfil-order.ts";
 import {
   isSettled,
   markFailed,
@@ -55,7 +64,7 @@ export const NAIVE_ACTOR = "naive-omega";
 
 export const NAIVE_WORKFLOW_ID = "fulfil-order-naive";
 
-/** The charge is tagged with the order id, as the legacy job sends it in the chaos harness. */
+/** The charge is tagged with the order id, so the list API finds it before a repeated charge step acts. */
 const NAIVE_FLAGS: LegacyFlags = { tagCharges: true };
 
 /** Every tool step gets the order id from the run's input. */
@@ -65,51 +74,80 @@ type StepCall = (ctx: DurableJobContext, order: Order) => Promise<JsonObject>;
 
 type NaiveStep = { id: string; description: string; call: StepCall };
 
-// NAIVE: none of the calls below looks before it acts or sends an
-// Idempotency-Key. A step killed after its call and before its checkpoint
-// runs again on resume, and the service does the thing twice.
+// Every step below may run more than once: a step killed after its call and
+// before its checkpoint runs again on resume. So each one looks before it acts
+// and sends an idempotency key derived from the order id.
 //
 // The crash points are the legacy job's (see kit.ts): a step passes the pause
 // point of the step before it as it starts, after that step's checkpoint.
 
+/** The call options for `stepId` on `order`: its idempotency key, plus `extra` (such as a held reply). */
+export function naiveCallOptions(stepId: string, order: Order, extra?: CallOptions): CallOptions {
+  return { idempotencyKey: idempotencyKeyFor(stepId, order.id), ...extra };
+}
+
 async function reserveStock(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
-  const reservation = await ctx.clients.inventory.reserve({
-    order_id: order.id,
-    sku: order.sku,
-    quantity: order.quantity,
-  });
-  return { reservationId: reservation.id };
+  const { inventory } = ctx.clients;
+  const found = (await inventory.listReservations(order.id)).find((held) => held.status === "reserved");
+  const reservation =
+    found ??
+    (await inventory.reserve(
+      { order_id: order.id, sku: order.sku, quantity: order.quantity },
+      naiveCallOptions("reserve_stock", order),
+    ));
+  return { reservationId: reservation.id, reused: found !== undefined };
 }
 
 async function chargeCard(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
   await crashpoint("after-reserve", ctx.crash);
-  const { charge } = await ctx.clients.payments.createCharge(
-    legacyChargeRequest(order, NAIVE_FLAGS),
-    holdReplyAt("after-charge-before-ack", ctx.crash?.env),
+  const { payments } = ctx.clients;
+  // The list API is consistent; the search API lags and could miss a charge made a moment ago.
+  const found = (await payments.listCharges({ order_id: order.id })).find(
+    (existing) => existing.status === "succeeded",
   );
-  return { chargeId: charge.id };
+  const charge =
+    found ??
+    (
+      await payments.createCharge(
+        legacyChargeRequest(order, NAIVE_FLAGS),
+        naiveCallOptions("charge_card", order, holdReplyAt("after-charge-before-ack", ctx.crash?.env)),
+      )
+    ).charge;
+  return { chargeId: charge.id, reused: found !== undefined };
 }
 
 async function createShipment(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
   await crashpoint("after-charge", ctx.crash);
-  const shipment = await ctx.clients.shipping.createShipment(
-    { order_id: order.id, address: order.address },
-    holdReplyAt("after-shipment-before-ack", ctx.crash?.env),
-  );
-  return { shipmentId: shipment.id };
+  const { shipping } = ctx.clients;
+  const found = (await shipping.listShipments(order.id)).find((existing) => existing.status === "created");
+  const shipment =
+    found ??
+    (await shipping.createShipment(
+      { order_id: order.id, address: order.address },
+      naiveCallOptions("create_shipment", order, holdReplyAt("after-shipment-before-ack", ctx.crash?.env)),
+    ));
+  return { shipmentId: shipment.id, reused: found !== undefined };
 }
 
 async function sendEmail(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
   await crashpoint("after-shipment", ctx.crash);
-  const message = await ctx.clients.mail.sendMessage(confirmationEmail(order));
-  return { messageId: message.id };
+  const { mail } = ctx.clients;
+  const found = (await mail.listMessages(order.id))[0];
+  const message =
+    found ?? (await mail.sendMessage(confirmationEmail(order), naiveCallOptions("send_email", order)));
+  return { messageId: message.id, reused: found !== undefined };
 }
 
 async function markDone(ctx: DurableJobContext, order: Order): Promise<JsonObject> {
   await crashpoint("after-email", ctx.crash);
   await crashpoint("before-done", ctx.crash);
-  setStatus(ctx.db, order.id, "DONE");
-  recordEvent(ctx.db, { orderId: order.id, actor: NAIVE_ACTOR, event: "fulfilled" });
+  if (order.status !== "DONE") {
+    // One transaction: the order is DONE with its event, or neither is.
+    inTransaction(ctx.db, () => {
+      setStatus(ctx.db, order.id, "DONE");
+      recordEvent(ctx.db, { orderId: order.id, actor: NAIVE_ACTOR, event: "fulfilled" });
+    });
+  }
   return { status: "DONE" };
 }
 
@@ -211,8 +249,9 @@ function createRunner(ctx: DurableJobContext, checkpointPath: string): AgentWork
     providers: new ProviderRegistry().register(echoModel()),
     autoTracing: false,
   });
-  // NAIVE: no tool journal, as in the recipe, so a resumed tool step runs
-  // again. `false` pins that whatever OMEGA_TOOL_JOURNAL_DIR says.
+  // No tool journal, as in the recipe, so a resumed tool step runs again;
+  // its look-before-act and idempotency key make that safe. `false` pins it
+  // whatever OMEGA_TOOL_JOURNAL_DIR says.
   return new AgentWorkflowRunner({
     runtime,
     agents: [],
