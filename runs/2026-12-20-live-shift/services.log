@@ -1,0 +1,6 @@
+(node:5948) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+{"at":"2026-12-19T18:19:26.790Z","event":"services_started","data_dir":"C:\\Users\\bilal\\Desktop\\AfterLife-run\\.afterlife\\services","services":{"payments":"http://127.0.0.1:4100","inventory":"http://127.0.0.1:4101","shipping":"http://127.0.0.1:4102","mail":"http://127.0.0.1:4103"}}
+{"at":"2026-12-19T23:40:27.676Z","service":"inventory","event":"stock_delivered","sku":"SKU-LAMP","units":1000,"available":1099}
+{"at":"2026-12-19T23:49:43.017Z","service":"inventory","event":"stock_delivered","sku":"SKU-MUG","units":1000,"available":1099}
+{"at":"2026-12-20T00:40:57.705Z","service":"inventory","event":"stock_delivered","sku":"SKU-CHAIR","units":1000,"available":1099}
