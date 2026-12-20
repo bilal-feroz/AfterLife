@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coroner&#39;s report: the night of 2026-12-20</title>
+<style>
+body { margin: 0; background: #f3efe6; color: #1f1d1a; font: 16px/1.5 "Courier New", Courier, monospace; }
+main { max-width: 46rem; margin: 2rem auto; padding: 1.5rem 2rem; background: #fffdf8; border: 1px solid #c9c2b4; }
+h1 { font-size: 1.4rem; margin: 0 0 0.5rem; padding-bottom: 0.4rem; border-bottom: 2px solid #1f1d1a; }
+h2 { font-size: 1rem; text-transform: uppercase; letter-spacing: 0.08em; margin: 1.4rem 0 0.4rem; }
+p, ul { margin: 0.3rem 0; }
+ul { padding-left: 1.2rem; }
+.intro { font-style: italic; color: #5a554c; }
+.notice { border-left: 4px solid #8a5a00; padding-left: 0.6rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>Coroner&#39;s report: the night of 2026-12-20</h1>
+<p class="intro">Filed by the Night Clerk from the crew&#39;s own files. Nothing here is invented, and what is missing says so.</p>
+<section>
+<h2>Time of death</h2>
+<p>The night opened at 23:49 IST and was pronounced at 06:12 IST.</p>
+<p>15 outages: 15 killed a legacy worker mid-job; 15 workers died on the table.</p>
+</section>
+<section>
+<h2>Resurrected</h2>
+<p>13 orders brought back (RESUME 12, SAFE_EXECUTE 1): 12 by the 13 sweeps during the shift, 1 by the night&#39;s own sweep.</p>
+<p>Money protected: $1537.72 in duplicate charges that never happened.</p>
+</section>
+<section>
+<h2>Purgatory: needs you</h2>
+<p>Nobody in purgatory. Enjoy your coffee.</p>
+</section>
+<section>
+<h2>Surgery</h2>
+<ul>
+<li><strong>Pull request #20</strong>: naive-omega on night/2026-12-20/naive-omega, 1 quality gate round (last round: CI passed (test, SonarCloud Code Analysis), quality gate OK), waiting for a human to merge it. No SonarQube rule fixed.</li>
+</ul>
+</section>
+<section>
+<h2>Autopsy</h2>
+<p>21 cells in the crash matrix; red before: 10.</p>
+<ul>
+<li><strong>legacy</strong>: red at 7 (after-reserve, after-charge-before-ack, after-charge, after-shipment-before-ack, after-shipment, after-email, before-done); not operated, because it is replaced by the AFTERLIFE port, not patched.</li>
+<li><strong>naive-omega</strong>: red at 2 before (after-charge-before-ack, after-shipment-before-ack); 0 on its branch after the fix.</li>
+<li><strong>afterlife-omega</strong>: red at 1 (after-email); not operated, because it is the reference port.</li>
+</ul>
+<p>Duplicate charges across the matrix: $599.88; duplicate shipments: 4.</p>
+</section>
+<section>
+<h2>What went wrong</h2>
+<ul>
+<li><strong>chaos-lab</strong>: afterlife-omega at after-email could not run: fetch failed</li>
+<li><strong>chaos-lab</strong>: legacy at before-done could not run: fetch failed</li>
+<li><strong>04:30 IST chaos</strong>: two legacy workers on one order: ord_1_001127 (it ended DONE)</li>
+</ul>
+</section>
+<section>
+<h2>The bill</h2>
+<ul>
+<li><strong>Tirion, the Surgeon on naive-omega</strong>: $1.57</li>
+</ul>
+<p>Total: $1.57.</p>
+</section>
+</main>
+</body>
+</html>
