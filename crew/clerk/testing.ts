@@ -264,6 +264,9 @@ export function fixtureFacts(): NightFacts {
         check: "look up the order's charges, stock and shipment by hand; the crew will not touch it",
       },
     ],
+    // The fixture's log names no stuck order, and holds no sweep line.
+    unswept: [],
+    nightSweep: null,
     surgery: [
       {
         pr: 12,
@@ -281,12 +284,13 @@ export function fixtureFacts(): NightFacts {
       file: "matrix-2026-12-18.json",
       latest: false,
       cells: 5,
+      // afterlife-omega at after-email could not run: it is not red.
       redBefore: [
         { job: "legacy", point: "after-charge-before-ack" },
         { job: "legacy", point: "after-charge" },
         { job: "naive-omega", point: "after-shipment-before-ack" },
-        { job: "afterlife-omega", point: "after-email" },
       ],
+      couldNotRun: [{ job: "afterlife-omega", point: "after-email", error: "the job never reached its crash point" }],
       redAfter: [],
       jobs: [
         {
@@ -310,8 +314,10 @@ export function fixtureFacts(): NightFacts {
         {
           job: "afterlife-omega",
           cells: 2,
-          redBefore: 1,
-          redPoints: ["after-email"],
+          redBefore: 0,
+          redPoints: [],
+          couldNotRun: [{ point: "after-email", error: "the job never reached its crash point" }],
+          cellsRan: 1,
           operated: false,
           redAfter: null,
           reason: null,
