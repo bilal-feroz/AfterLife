@@ -1,0 +1,148 @@
+{
+  "tasks": [
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T181932Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T181932Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T18:19:32.672Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T18:19:32.753Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T184932Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T184932Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T18:49:33.128Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T18:49:33.177Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T191933Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T191933Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T19:19:33.572Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T19:19:34.020Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T194933Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T194933Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T19:49:34.400Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T19:49:34.616Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T201934Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T201934Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T20:19:34.929Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T20:19:35.125Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T204934Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T204934Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T20:49:35.464Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T20:49:35.643Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T211935Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T211935Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T21:19:35.992Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T21:19:36.105Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T214935Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T214935Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T21:49:36.464Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T21:49:37.031Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T221936Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T221936Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T22:19:37.397Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T22:19:37.687Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T224937Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T224937Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T22:49:38.054Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T22:49:38.315Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T231938Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T231938Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T23:19:38.730Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T23:19:39.135Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261219T234938Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261219T234938Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-19T23:49:39.506Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-19T23:49:39.631Z"
+    },
+    {
+      "key": "sweep-cycle::sweep-cycle::sweep-cycle-20261220T001939Z",
+      "scheduleId": "sweep-cycle",
+      "epochId": "sweep-cycle-20261220T001939Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-20T00:19:39.969Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-20T00:19:40.242Z"
+    },
+    {
+      "key": "night::night::night-20261220T003400Z",
+      "scheduleId": "night",
+      "epochId": "night-20261220T003400Z",
+      "night": "2026-12-20",
+      "queuedAt": "2026-12-20T00:34:40.462Z",
+      "status": "done",
+      "attempts": 0,
+      "finishedAt": "2026-12-20T00:42:23.007Z"
+    }
+  ],
+  "firstRun": {
+    "at": "2026-12-19T18:19:32.672Z",
+    "startedFresh": true
+  }
+}
