@@ -23,7 +23,10 @@ import {
   isListedProblem,
   isTroubleEvent,
   jobAutopsies,
+  killedOrdersOf,
   nightModeOf,
+  nightSweepOf,
+  ordersWithWord,
   OUTAGE_RETRY_EVENT,
   outageOutcomesOf,
   parseEventLine,
@@ -35,8 +38,11 @@ import {
   surgeryOf,
   timeOfDeathOf,
   triageOf,
+  unsweptOf,
+  type CrewWord,
   type CycleLog,
   type CycleRecord,
+  type EventLog,
   type NightEvent,
   type NightFacts,
   type PurgatoryOrder,
@@ -751,5 +757,227 @@ describe("Purgatory after the shift's sweep cycles", () => {
   it("reads a cycle's Purgatory before what its own drain brought back", () => {
     const word = cyclesWord([cycleAt("2026-12-17T05:20:00.000Z", [waiting("ord_a")], ["ord_a"])]);
     assert.deepEqual([...word], [["ord_a", null]]);
+  });
+});
+
+describe("stuck orders no sweep has judged yet", () => {
+  const NIGHT = "2026-12-20";
+  /** NIGHT_AT 00:34 UTC, as the night of 2026-12-20 ran. */
+  const NIGHT_AT_0034 = 34 * 60_000;
+
+  function line(at: string, event: string, detail: Record<string, unknown> = {}, role = "chaos"): NightEvent {
+    return { at, role, event, detail: { night: NIGHT, ...detail } };
+  }
+
+  function stuck(at: string, orderId: string, point = "after-email"): NightEvent {
+    return line(at, "order_stuck", { order_id: orderId, status: "PROCESSING", killed: true, point });
+  }
+
+  function logOf(...events: NightEvent[]): EventLog {
+    return { path: "runs/night-shift.jsonl", events, unreadableLines: 0 };
+  }
+
+  type Ids = { resurrected?: string[]; skipped?: string[]; failed?: string[]; deadLettered?: string[] };
+
+  /** A summary as the Resurrector writes it: its orders by id, and its counts from them. */
+  function recorded(ids: Ids): ResurrectionFacts {
+    const orders = { resurrected: ids.resurrected ?? [], skipped: ids.skipped ?? [], failed: ids.failed ?? [], deadLettered: ids.deadLettered ?? [] };
+    return {
+      resurrected: orders.resurrected.length,
+      byClass: orders.resurrected.length === 0 ? {} : { RESUME: orders.resurrected.length },
+      skipped: orders.skipped.length,
+      failed: orders.failed.length,
+      deadLettered: orders.deadLettered.length,
+      moneyProtectedCents: 0,
+      orders,
+    };
+  }
+
+  function waitingOrder(orderId: string): PurgatoryOrder {
+    return { orderId, class: "QUARANTINE", evidence: "payments unreachable", check: "look by hand" };
+  }
+
+  function cyclesOf(...records: CycleRecord[]): CycleLog {
+    return { path: "morning/resurrect-cycles-2026-12-20.jsonl", records, unreadableLines: 0 };
+  }
+
+  function cycleWith(at: string, ids: Ids, purgatory: PurgatoryOrder[] = []): CycleRecord {
+    return { at, ...recorded(ids), purgatory };
+  }
+
+  function manifestListing(orderId: string): Manifest {
+    return {
+      night: NIGHT,
+      generatedAt: "2026-12-20T00:34:40.000Z",
+      counts: { RESUME: 0, SAFE_EXECUTE: 0, WAIT_RECHECK: 1, RECONCILE: 0, QUARANTINE: 0 },
+      entries: [{ orderId, class: "WAIT_RECHECK", reasons: ["only the lagging search API answered"], confirmedSteps: {}, evidence: [], explanation: "" }],
+    };
+  }
+
+  const NO_WORD: CrewWord = { manifest: null, own: null, cycles: null, purgatory: null };
+
+  it("names the stuck orders the crew has no word on, minus every kind of word, each once, in the order they got stuck", () => {
+    const log = logOf(
+      stuck("2026-12-19T19:00:00.000Z", "ord_back_by_cycle"),
+      stuck("2026-12-19T19:10:00.000Z", "ord_back_by_night"),
+      stuck("2026-12-19T19:20:00.000Z", "ord_skipped"),
+      stuck("2026-12-19T19:30:00.000Z", "ord_failed"),
+      stuck("2026-12-19T19:40:00.000Z", "ord_dead"),
+      stuck("2026-12-19T19:50:00.000Z", "ord_in_purgatory"),
+      stuck("2026-12-19T20:00:00.000Z", "ord_in_cycle_purgatory"),
+      stuck("2026-12-19T20:10:00.000Z", "ord_in_manifest"),
+      stuck("2026-12-20T00:14:17.891Z", "ord_left", "after-email"),
+      stuck("2026-12-20T00:14:17.891Z", "ord_left", "before-done"),
+      // Written later, but stuck earlier: the list is in the order they got stuck.
+      stuck("2026-12-19T23:00:00.000Z", "ord_early", "after-charge"),
+    );
+    const word: CrewWord = {
+      manifest: manifestListing("ord_in_manifest"),
+      own: recorded({ resurrected: ["ord_back_by_night"], failed: ["ord_failed"] }),
+      cycles: cyclesOf(
+        cycleWith("2026-12-19T19:50:00.000Z", { resurrected: ["ord_back_by_cycle"], skipped: ["ord_skipped"], deadLettered: ["ord_dead"] }, [
+          waitingOrder("ord_in_cycle_purgatory"),
+        ]),
+      ),
+      purgatory: [waitingOrder("ord_in_purgatory")],
+    };
+    assert.deepEqual(unsweptOf(log, word, null), [
+      { orderId: "ord_early", stuckAt: "2026-12-19T23:00:00.000Z", point: "after-charge" },
+      { orderId: "ord_left", stuckAt: "2026-12-20T00:14:17.891Z", point: "after-email" },
+    ]);
+    assert.equal(unsweptOf(log, NO_WORD, null)?.length, 10, "with no word on anything, every stuck order is listed once");
+  });
+
+  it("leaves out an order brought back by a cycle, one in Purgatory, and one a cycle skipped", () => {
+    const log = logOf(stuck("2026-12-19T19:00:00.000Z", "ord_a"), stuck("2026-12-19T19:10:00.000Z", "ord_q"), stuck("2026-12-19T19:20:00.000Z", "ord_w"));
+    const word: CrewWord = {
+      ...NO_WORD,
+      cycles: cyclesOf(cycleWith("2026-12-19T19:50:00.000Z", { resurrected: ["ord_a"], skipped: ["ord_w"] })),
+      purgatory: [waitingOrder("ord_q")],
+    };
+    assert.deepEqual(unsweptOf(log, word, null), []);
+    assert.deepEqual([...(ordersWithWord(word) ?? [])].sort(), ["ord_a", "ord_q", "ord_w"]);
+  });
+
+  it("never lists a double-picked order: a second worker finished it", () => {
+    const doublePicked = line("2026-12-19T23:00:57.819Z", "double_picked", { order_id: "ord_1_001127", status: "DONE", killed: true, point: "after-charge" });
+    assert.deepEqual(unsweptOf(logOf(doublePicked), NO_WORD, null), []);
+    assert.deepEqual(
+      unsweptOf(logOf(doublePicked, stuck("2026-12-20T00:14:17.891Z", "ord_1_001420")), NO_WORD, null)?.map((order) => order.orderId),
+      ["ord_1_001420"],
+    );
+  });
+
+  it("does not count a stuck line of the next night", () => {
+    const text = [
+      JSON.stringify({ at: "2026-12-20T00:14:17.891Z", night: NIGHT, role: "chaos", event: "order_stuck", order_id: "ord_1_001420" }),
+      JSON.stringify({ at: "2026-12-20T00:43:17.955Z", night: "2026-12-21", role: "chaos", event: "order_stuck", order_id: "ord_1_001536" }),
+      // No night named, after NIGHT_AT: the next night's window.
+      JSON.stringify({ at: "2026-12-20T00:50:00.000Z", role: "chaos", event: "order_stuck", order_id: "ord_1_001600" }),
+    ].join("\n");
+    const log = parseEventLog("runs/night-shift.jsonl", text, NIGHT, NIGHT_AT_0034);
+    assert.deepEqual(unsweptOf(log, NO_WORD, null)?.map((order) => order.orderId), ["ord_1_001420"]);
+    assert.deepEqual(killedOrdersOf(log.events), { stuck: 1, doublePicked: 0 });
+  });
+
+  it("is null without a log, empty when the log names no stuck order, and null when a summary that did something names no order ids", () => {
+    assert.equal(unsweptOf(null, NO_WORD, null), null);
+    const unnamed = { ...recorded({}), resurrected: 1, byClass: { RESUME: 1 }, orders: undefined };
+    const old: CrewWord = { ...NO_WORD, own: unnamed };
+    assert.deepEqual(unsweptOf(logOf(line("2026-12-19T19:00:00.000Z", "outage_started")), old, null), [], "nothing stuck, nothing to tell");
+    assert.equal(unsweptOf(logOf(stuck("2026-12-19T19:00:00.000Z", "ord_a")), old, null), null, "nobody can tell which orders it brought back");
+    assert.equal(ordersWithWord(old), null);
+    const idle = { ...recorded({}), orders: undefined };
+    assert.deepEqual(unsweptOf(logOf(stuck("2026-12-19T19:00:00.000Z", "ord_a")), { ...NO_WORD, own: idle }, null)?.length, 1, "a summary that did nothing settles nothing");
+  });
+
+  it("reads the night's sweep from its sweep_finished line, else its sweep_started line, and the threshold only when sweep_finished carries it", () => {
+    const started = line("2026-12-20T00:34:40.520Z", "sweep_started", { stuckAfterMs: 60_000, step: 1 }, "coroner");
+    const finished = line("2026-12-20T00:34:40.641Z", "sweep_finished", { entries: 1, stuckAfterMs: 1_800_000 }, "coroner");
+    const cycle = line("2026-12-20T00:20:00.000Z", "sweep_cycle_swept", { stuckAfterMs: 1_800_000 }, "coroner");
+    assert.deepEqual(nightSweepOf([cycle, started, finished]), { at: "2026-12-20T00:34:40.641Z", stuckAfterMs: 1_800_000, stuckAfterMinutes: 30 });
+    const { stuckAfterMs: _threshold, ...lastNight } = finished.detail;
+    assert.deepEqual(nightSweepOf([started, { ...finished, detail: lastNight }]), { at: "2026-12-20T00:34:40.641Z" }, "last night's line has no threshold");
+    assert.deepEqual(nightSweepOf([started]), { at: "2026-12-20T00:34:40.520Z" }, "a sweep_started line carries no threshold");
+    assert.equal(nightSweepOf([cycle]), null, "a sweep cycle is not the night's sweep");
+    assert.equal(nightSweepOf([]), null);
+    assert.deepEqual(nightSweepOf([{ ...finished, detail: { stuckAfterMs: 90_000 } }])?.stuckAfterMinutes, 1.5);
+    assert.deepEqual(nightSweepOf([{ ...finished, detail: { stuckAfterMs: "soon" } }]), { at: finished.at });
+
+    const sweep = nightSweepOf([started, finished]);
+    const log = logOf(
+      stuck("2026-12-20T00:14:17.891Z", "ord_1_001420"),
+      stuck("2026-12-20T00:34:10.000Z", "ord_just_before"),
+      stuck("2026-12-20T00:34:50.000Z", "ord_after"),
+    );
+    assert.deepEqual(unsweptOf(log, NO_WORD, sweep), [
+      { orderId: "ord_1_001420", stuckAt: "2026-12-20T00:14:17.891Z", point: "after-email", minutesBeforeSweep: 20 },
+      { orderId: "ord_just_before", stuckAt: "2026-12-20T00:34:10.000Z", point: "after-email", minutesBeforeSweep: 0 },
+      { orderId: "ord_after", stuckAt: "2026-12-20T00:34:50.000Z", point: "after-email" },
+    ]);
+  });
+
+  it("counts the order_stuck and double_picked lines for Time of death, and adds nothing to a log without them", () => {
+    const events = [
+      stuck("2026-12-19T19:00:00.000Z", "ord_a"),
+      stuck("2026-12-19T19:10:00.000Z", "ord_b"),
+      line("2026-12-19T19:20:00.000Z", "double_picked", { order_id: "ord_c" }),
+    ];
+    assert.deepEqual(killedOrdersOf(events), { stuck: 2, doublePicked: 1 });
+    assert.deepEqual(timeOfDeathOf(logOf(...events)).killedOrders, { stuck: 2, doublePicked: 1 });
+    assert.equal(killedOrdersOf([line("2026-12-19T19:00:00.000Z", "worker_killed")]), undefined);
+    assert.equal(Object.hasOwn(timeOfDeathOf(logOf()), "killedOrders"), false, "older logs keep today's wording");
+  });
+});
+
+describe("the night of 2026-12-20, from its own files", () => {
+  /** Copied byte for byte from runs/2026-12-20-live-shift/. */
+  const folder = join(import.meta.dirname, "fixtures", "live-shift-2026-12-20");
+  const dirs = { morning: join(folder, "morning"), gate: join(folder, "gate"), runs: join(folder, "runs") };
+  /** The night's NIGHT_AT was 00:34 UTC. */
+  const nightAtMs = 34 * 60_000;
+
+  it("names ord_1_001420 as the one stuck order no sweep has judged yet, and accounts for every outage", async () => {
+    const facts = await gatherFacts("2026-12-20", dirs, nightAtMs);
+    assert.deepEqual(facts.unswept, [
+      { orderId: "ord_1_001420", stuckAt: "2026-12-20T00:14:17.891Z", point: "after-email", minutesBeforeSweep: 20 },
+    ]);
+    assert.deepEqual(facts.nightSweep, { at: "2026-12-20T00:34:40.641Z" }, "that night's sweep line carries no threshold yet");
+    assert.equal(facts.timeOfDeath.outages, 15);
+    assert.deepEqual(facts.timeOfDeath.outcomes, { killed: 15, missed: 0, failed: 0, unknown: 0 });
+    assert.deepEqual(facts.timeOfDeath.killedOrders, { stuck: 14, doublePicked: 1 }, "14 + 1 = 15");
+    assert.equal(facts.resurrection?.resurrected, 13);
+    assert.deepEqual(facts.purgatory, []);
+  });
+
+  it("counts 8 red cells and 2 that could not run: afterlife-omega has no red cell, and legacy has 6", async () => {
+    const facts = await gatherFacts("2026-12-20", dirs, nightAtMs);
+    const autopsy = facts.autopsy;
+    assert.ok(autopsy !== null);
+    assert.equal(autopsy.cells, 21);
+    assert.equal(autopsy.redBefore.length, 8);
+    assert.deepEqual(autopsy.couldNotRun, [
+      { job: "afterlife-omega", point: "after-email", error: "fetch failed" },
+      { job: "legacy", point: "before-done", error: "fetch failed" },
+    ]);
+    const byJob = new Map(autopsy.jobs.map((job) => [job.job, job]));
+    const legacy = byJob.get("legacy");
+    assert.equal(legacy?.redBefore, 6);
+    assert.deepEqual(legacy?.redPoints, ["after-reserve", "after-charge-before-ack", "after-charge", "after-shipment-before-ack", "after-shipment", "after-email"]);
+    assert.deepEqual(legacy?.couldNotRun, [{ point: "before-done", error: "fetch failed" }]);
+    const afterlife = byJob.get("afterlife-omega");
+    assert.equal(afterlife?.redBefore, 0);
+    assert.deepEqual(afterlife?.redPoints, []);
+    assert.deepEqual(afterlife?.couldNotRun, [{ point: "after-email", error: "fetch failed" }]);
+    assert.equal(afterlife?.cellsRan, 6);
+    const naive = byJob.get("naive-omega");
+    assert.equal(naive?.redBefore, 2);
+    assert.equal(naive?.redAfter, 0, "the Gatekeeper's after count is as it counts it");
+    assert.equal(Object.hasOwn(naive ?? {}, "couldNotRun"), false);
+    assert.deepEqual(
+      facts.wentWrong.filter((problem) => problem.source === "matrix").map((problem) => problem.what),
+      ["afterlife-omega at after-email could not run: fetch failed", "legacy at before-done could not run: fetch failed"],
+      "What went wrong still lists both cells",
+    );
   });
 });

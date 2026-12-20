@@ -1,0 +1,18 @@
+{
+  "resurrected": 1,
+  "byClass": {
+    "RESUME": 1
+  },
+  "skipped": 0,
+  "failed": 0,
+  "deadLettered": 0,
+  "moneyProtectedCents": 14997,
+  "orders": {
+    "resurrected": [
+      "ord_1_001345"
+    ],
+    "skipped": [],
+    "failed": [],
+    "deadLettered": []
+  }
+}

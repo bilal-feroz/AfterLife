@@ -7,8 +7,10 @@ import type {
   AutopsyFacts,
   Bill,
   JobAutopsy,
+  KilledOrders,
   NightFacts,
   NightMode,
+  NightSweep,
   OutageOutcomes,
   Problem,
   PurgatoryOrder,
@@ -16,6 +18,7 @@ import type {
   SurgeryFacts,
   SurgeryStatus,
   TimeOfDeath,
+  UnsweptOrder,
 } from "../facts.ts";
 import { compareText, dollars, plural, usd } from "../text.ts";
 import { clockTime, DEFAULT_TIME_ZONE } from "../time.ts";
@@ -78,13 +81,34 @@ function withoutFullStop(text: string): string {
   return trimmed;
 }
 
-/** `: 3 killed a legacy worker mid-job, 1 missed (the order finished first)`, or nothing without outages. */
-function outcomesText(outages: number, outcomes: OutageOutcomes | undefined): string {
+/** `a`, `a and b`, `a, b and c`. */
+function andList(items: readonly string[]): string {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/**
+ * `, 14 left an order stuck and 1 order was finished by a second worker`: what
+ * the killed outages left of their orders, so the counts add up to them;
+ * nothing when the log has neither line.
+ */
+function killedOrdersText(killed: KilledOrders | undefined): string {
+  if (killed === undefined) {
+    return "";
+  }
+  const parts = [
+    killed.stuck > 0 ? `${killed.stuck} left an order stuck` : "",
+    killed.doublePicked > 0 ? `${plural(killed.doublePicked, "order was", "orders were")} finished by a second worker` : "",
+  ].filter((part) => part !== "");
+  return parts.length === 0 ? "" : `, ${parts.join(" and ")}`;
+}
+
+/** `: 3 killed a legacy worker mid-job, 2 left an order stuck, 1 missed (the order finished first)`, or nothing without outages. */
+function outcomesText(outages: number, outcomes: OutageOutcomes | undefined, killed: KilledOrders | undefined): string {
   if (outages === 0 || outcomes === undefined) {
     return "";
   }
   const parts = [
-    outcomes.killed > 0 ? `${outcomes.killed} killed a legacy worker mid-job` : "",
+    outcomes.killed > 0 ? `${outcomes.killed} killed a legacy worker mid-job${killedOrdersText(killed)}` : "",
     outcomes.missed > 0 ? `${outcomes.missed} missed (the order finished first)` : "",
     outcomes.failed > 0 ? `${outcomes.failed} failed` : "",
     outcomes.unknown > 0 ? `${outcomes.unknown} left no outcome in the log` : "",
@@ -96,7 +120,7 @@ function timeOfDeathLines(time: TimeOfDeath, timeZone: string): Line[] {
   if (time.outages === null || time.workersDied === null) {
     return [p("Time of death unknown: the night-shift log could not be read. See what went wrong.")];
   }
-  const outages = `${plural(time.outages, "outage", "outages")}${outcomesText(time.outages, time.outcomes)}`;
+  const outages = `${plural(time.outages, "outage", "outages")}${outcomesText(time.outages, time.outcomes, time.killedOrders)}`;
   const toll = p(`${outages}; ${plural(time.workersDied, "worker", "workers")} died on the table.`);
   if (time.startedAt === null || time.endedAt === null) {
     return [p("The night-shift log has no lines for this night, so the hours are unknown."), toll];
@@ -127,15 +151,67 @@ function whoBroughtBack(parts: ResurrectionTotals["parts"]): string {
   return `: ${parts.cycles.resurrected} by ${sweeps} during the shift, ${own}`;
 }
 
-function resurrectedLines(summary: ResurrectionTotals | null): Line[] {
+/** `, 20 minutes before the night's sweep at 06:04 IST`; `, after ...` for an order stuck after it; nothing without a sweep line. */
+function sweepClause(order: UnsweptOrder, sweep: NightSweep | null, timeZone: string): string {
+  if (sweep === null) {
+    return "";
+  }
+  const at = clockTime(sweep.at, timeZone);
+  const minutes = order.minutesBeforeSweep;
+  if (minutes !== undefined) {
+    const before = minutes === 0 ? "less than a minute" : plural(minutes, "minute", "minutes");
+    return `, ${before} before the night's sweep at ${at}`;
+  }
+  return Date.parse(order.stuckAt) > Date.parse(sweep.at) ? `, after the night's sweep at ${at}` : "";
+}
+
+/**
+ * Why the next sweep takes the order: the Coroner's threshold, when the night's
+ * sweep line carries it and the order was younger than it at the sweep; else
+ * only that the next sweep looks at it again. No number is guessed.
+ */
+function nextSweepClause(order: UnsweptOrder, sweep: NightSweep | null): string {
+  const threshold = sweep?.stuckAfterMinutes;
+  const minutes = order.minutesBeforeSweep;
+  if (threshold !== undefined && minutes !== undefined && minutes < threshold) {
+    return `; the Coroner calls an order stuck after ${plural(threshold, "minute", "minutes")}, so the next sweep takes it`;
+  }
+  return "; the next sweep looks at it again";
+}
+
+function unsweptText(order: UnsweptOrder, sweep: NightSweep | null, timeZone: string): string {
+  return `stuck since ${clockTime(order.stuckAt, timeZone)}${sweepClause(order, sweep, timeZone)}${nextSweepClause(order, sweep)}.`;
+}
+
+/**
+ * The stuck orders no sweep has judged yet: one sentence for one order, one
+ * line per order for several, as Purgatory lists its orders. Nothing when
+ * there are none, or nobody can tell.
+ */
+function unsweptLines(unswept: readonly UnsweptOrder[] | null, sweep: NightSweep | null, timeZone: string): Line[] {
+  if (unswept === null || unswept.length === 0) {
+    return [];
+  }
+  const head = `Not swept yet: ${plural(unswept.length, "order", "orders")} the outages left stuck.`;
+  const [only] = unswept;
+  if (unswept.length === 1 && only !== undefined) {
+    return [p(`${head} ${only.orderId}, ${unsweptText(only, sweep, timeZone)}`)];
+  }
+  return [p(head), ...unswept.map((order) => li(`: ${unsweptText(order, sweep, timeZone)}`, order.orderId))];
+}
+
+function resurrectedLines(facts: Pick<NightFacts, "resurrection" | "unswept" | "nightSweep">, timeZone: string): Line[] {
+  const summary = facts.resurrection;
+  const unswept = unsweptLines(facts.unswept, facts.nightSweep, timeZone);
   if (summary === null) {
-    return [p("The Resurrector left no summary, and the coroner does not guess who came back.")];
+    return [p("The Resurrector left no summary, and the coroner does not guess who came back."), ...unswept];
   }
   const classes = classCounts(summary.byClass);
   const byClass = classes === "" ? "" : ` (${classes})`;
   const lines = [
     p(`${plural(summary.resurrected, "order", "orders")} brought back${byClass}${whoBroughtBack(summary.parts)}.`),
     p(`Money protected: ${dollars(summary.moneyProtectedCents)} in duplicate charges that never happened.`),
+    ...unswept,
   ];
   if (summary.skipped > 0) {
     lines.push(p(`${plural(summary.skipped, "order was", "orders were")} left alone, as the manifest ordered.`));
@@ -148,7 +224,16 @@ function purgatoryLine(order: PurgatoryOrder): Line {
   return li(` (${order.class}): ${evidence}. To do: ${withoutFullStop(order.check)}.`, order.orderId);
 }
 
-function purgatoryLines(orders: readonly PurgatoryOrder[] | null, summary: ResurrectionTotals | null): Line[] {
+/** `1 order is still waiting for its sweep`, `2 orders are still waiting for their sweep`. */
+function stillWaiting(count: number): string {
+  return count === 1 ? "1 order is still waiting for its sweep" : `${count} orders are still waiting for their sweep`;
+}
+
+function purgatoryLines(
+  orders: readonly PurgatoryOrder[] | null,
+  summary: ResurrectionTotals | null,
+  unswept: readonly UnsweptOrder[] | null = null,
+): Line[] {
   const lines = (orders ?? []).map(purgatoryLine);
   const dead = summary?.deadLettered ?? 0;
   if (dead > 0) {
@@ -160,7 +245,13 @@ function purgatoryLines(orders: readonly PurgatoryOrder[] | null, summary: Resur
     const unknown = "The Coroner's manifest is missing, so nobody knows who is waiting here. Check the shop for stuck orders by hand.";
     return [p(unknown), ...lines];
   }
-  return lines.length > 0 ? lines : [p("Nobody in purgatory. Enjoy your coffee.")];
+  if (lines.length > 0) {
+    return lines;
+  }
+  const waiting = unswept?.length ?? 0;
+  return waiting === 0
+    ? [p("Nobody in purgatory. Enjoy your coffee.")]
+    : [p(`Nobody in purgatory, but ${stillWaiting(waiting)} (see Resurrected).`)];
 }
 
 function statusText(operation: SurgeryFacts): string {
@@ -205,23 +296,48 @@ function surgeryLines(operations: readonly SurgeryFacts[] | null, mode: NightMod
   return operations.map((operation) => surgeryLine(operation, mode));
 }
 
+/** `; before-done could not run`, `; after-email and before-done could not run`, or nothing when every cell ran. */
+function notRunText(job: JobAutopsy): string {
+  const cells = job.couldNotRun ?? [];
+  return cells.length === 0 ? "" : `; ${andList(cells.map((cell) => cell.point))} could not run`;
+}
+
+/** A job with no red cell: `green at 7 crash points.`, or `green at the 6 crash points that ran; after-email could not run.` */
+function greenText(job: JobAutopsy): string {
+  const notRun = job.couldNotRun ?? [];
+  if (notRun.length === 0) {
+    return `green at ${plural(job.cells, "crash point", "crash points")}.`;
+  }
+  const ran = job.cellsRan ?? job.cells - notRun.length;
+  const green = ran === 0 ? "no cell ran" : `green at the ${plural(ran, "crash point", "crash points")} that ran`;
+  return `${green}${notRunText(job)}.`;
+}
+
 /**
  * One job of the matrix, before and after. The Gatekeeper re-runs only an
  * operated job's cells, on its branch, so only that job has an after picture:
  * `naive-omega: red at 2 before (...); 0 on its branch after the fix.`, or
- * `legacy: red at 7 (...); not operated, because ...`.
+ * `legacy: red at 6 (...); before-done could not run; not operated, because ...`.
+ * A cell that could not run is never red: it is named apart.
  */
 export function jobAutopsyLine(job: JobAutopsy): Line {
   if (job.redBefore === 0 && !job.operated) {
-    return li(`: green at ${plural(job.cells, "crash point", "crash points")}.`, job.job);
+    return li(`: ${greenText(job)}`, job.job);
   }
   const points = job.redPoints.length === 0 ? "" : ` (${job.redPoints.join(", ")})`;
+  const notRun = notRunText(job);
   if (job.operated) {
     const after = job.redAfter === null ? "not re-run on its branch yet" : `${job.redAfter} on its branch after the fix`;
-    return li(`: red at ${job.redBefore} before${points}; ${after}.`, job.job);
+    return li(`: red at ${job.redBefore} before${points}${notRun}; ${after}.`, job.job);
   }
   const because = job.reason === null ? "" : `, because ${withoutFullStop(job.reason)}`;
-  return li(`: red at ${job.redBefore}${points}; not operated${because}.`, job.job);
+  return li(`: red at ${job.redBefore}${points}${notRun}; not operated${because}.`, job.job);
+}
+
+/** `; 2 could not run`, or nothing when every cell of the matrix ran. */
+function matrixNotRunText(autopsy: AutopsyFacts): string {
+  const count = autopsy.couldNotRun?.length ?? 0;
+  return count === 0 ? "" : `; ${count} could not run`;
 }
 
 function autopsyLines(autopsy: AutopsyFacts | null): Line[] {
@@ -235,7 +351,7 @@ function autopsyLines(autopsy: AutopsyFacts | null): Line[] {
     : [];
   const charges = dollars(autopsy.duplicateChargeCents);
   return [
-    p(`${cells} in the crash matrix${source}; red before: ${autopsy.redBefore.length}.`),
+    p(`${cells} in the crash matrix${source}; red before: ${autopsy.redBefore.length}${matrixNotRunText(autopsy)}.`),
     ...autopsy.jobs.map(jobAutopsyLine),
     ...noAfter,
     p(`Duplicate charges across the matrix: ${charges}; duplicate shipments: ${autopsy.duplicateShipments}.`),
@@ -292,8 +408,8 @@ export function coronerDocument(facts: NightFacts, timeZone: string = DEFAULT_TI
     intro: INTRO,
     sections: [
       { title: TITLES.time, lines: timeOfDeathLines(facts.timeOfDeath, timeZone) },
-      { title: TITLES.resurrected, lines: resurrectedLines(facts.resurrection) },
-      { title: TITLES.purgatory, lines: purgatoryLines(facts.purgatory, facts.resurrection) },
+      { title: TITLES.resurrected, lines: resurrectedLines(facts, timeZone) },
+      { title: TITLES.purgatory, lines: purgatoryLines(facts.purgatory, facts.resurrection, facts.unswept) },
       { title: TITLES.surgery, lines: surgeryLines(facts.surgery, facts.mode) },
       { title: TITLES.autopsy, lines: autopsyLines(facts.autopsy) },
       { title: TITLES.wrong, lines: wentWrongLines(facts.wentWrong, timeZone) },
@@ -316,11 +432,22 @@ function shortResurrected(summary: ResurrectionTotals | null): string {
   return `${plural(summary.resurrected, "order", "orders")} resurrected, ${dollars(summary.moneyProtectedCents)} protected.`;
 }
 
-function shortPurgatory(orders: readonly PurgatoryOrder[] | null): string {
-  if (orders === null) {
-    return "Purgatory: no manifest.";
+/** `; 1 order waits for its sweep`, or nothing when no stuck order waits for one. */
+function shortWaiting(unswept: readonly UnsweptOrder[] | null): string {
+  const count = unswept?.length ?? 0;
+  if (count === 0) {
+    return "";
   }
-  return orders.length === 0 ? "Nobody needs you." : `${plural(orders.length, "order needs", "orders need")} you.`;
+  return count === 1 ? "; 1 order waits for its sweep" : `; ${count} orders wait for their sweep`;
+}
+
+/** `Nobody needs you.` only when nothing is pending: a stuck order no sweep has judged yet is said too. */
+function shortPurgatory(orders: readonly PurgatoryOrder[] | null, unswept: readonly UnsweptOrder[] | null): string {
+  const waiting = shortWaiting(unswept);
+  if (orders === null) {
+    return `Purgatory: no manifest${waiting}.`;
+  }
+  return orders.length === 0 ? `Nobody needs you${waiting}.` : `${plural(orders.length, "order needs", "orders need")} you${waiting}.`;
 }
 
 function shortSurgery(operations: readonly SurgeryFacts[] | null, mode: NightMode | null): string {
@@ -340,12 +467,13 @@ function shortAutopsy(autopsy: AutopsyFacts | null): string {
     return "Crash matrix: missing.";
   }
   const before = autopsy.redBefore.length;
+  const notRun = matrixNotRunText(autopsy);
   const rerun = autopsy.jobs.filter((job) => job.redAfter !== null);
   if (rerun.length === 0) {
-    return `Red cells: ${before} before, not re-run.`;
+    return `Red cells: ${before} before, not re-run${notRun}.`;
   }
   const after = rerun.map((job) => `${job.job} ${job.redBefore} before, ${job.redAfter} after on its branch`).join("; ");
-  return `Red cells: ${before} before; ${after}.`;
+  return `Red cells: ${before} before; ${after}${notRun}.`;
 }
 
 function shortTrouble(problems: readonly Problem[]): string {
@@ -359,7 +487,7 @@ export function coronerShort(facts: NightFacts): string {
     ...(facts.mode === "keyless" ? [KEYLESS_SHORT] : []),
     shortTime(facts.timeOfDeath),
     shortResurrected(facts.resurrection),
-    shortPurgatory(facts.purgatory),
+    shortPurgatory(facts.purgatory, facts.unswept),
     shortSurgery(facts.surgery, facts.mode),
     shortAutopsy(facts.autopsy),
     shortTrouble(facts.wentWrong),

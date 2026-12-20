@@ -1215,7 +1215,10 @@ describe("a shift that crosses midnight UTC", () => {
     assert.equal(report.resurrection?.moneyProtectedCents, 100 * count);
     assert.equal(report.resurrection?.parts?.cycleCount, count);
     const markdown = coroner.render(report).markdown;
-    assert.ok(markdown.includes(`${count} outages: ${count} killed a legacy worker mid-job; ${count} workers died on the table.`), markdown);
+    assert.ok(
+      markdown.includes(`${count} outages: ${count} killed a legacy worker mid-job, ${count} left an order stuck; ${count} workers died on the table.`),
+      markdown,
+    );
     assert.ok(
       markdown.includes(`${count} orders brought back (RESUME ${count}): ${count} by the ${count} sweeps during the shift, and the night's own sweep left no summary.`),
       markdown,

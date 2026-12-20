@@ -2,7 +2,7 @@
 
 The night opened at 03:29 UTC and was pronounced at 01:00 UTC.
 
-4 outages: 3 killed a legacy worker mid-job, 1 missed (the order finished first); 3 workers died on the table.
+4 outages: 3 killed a legacy worker mid-job, 2 left an order stuck and 1 order was finished by a second worker, 1 missed (the order finished first); 3 workers died on the table.
 
 ## Resurrected
 

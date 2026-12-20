@@ -11,14 +11,18 @@ import { startShopFixture, type ShopFixture } from "../shop/testing.ts";
 import {
   branchCrashJob,
   choosePatient,
+  couldNotRun,
+  couldNotRunCount,
   CREW_JOBS,
   crewJobNamed,
+  isRedCell,
   loadPortRun,
   matrixCommandOf,
   noPatientReason,
   redCount,
   surgeonJob,
   surgeonTriage,
+  triageReason,
   type CrewJob,
 } from "./jobs.ts";
 
@@ -34,6 +38,11 @@ function row(job: string, point: MatrixRow["point"], ok: boolean): MatrixRow {
     duplicateChargeCents: ok ? 0 : 9998,
     duplicateShipments: 0,
   };
+}
+
+/** A cell that never ran, as the matrix writes one: not ok, not killed, no invariants, and the error that stopped it. */
+function notRun(job: string, point: MatrixRow["point"], error = "fetch failed"): MatrixRow {
+  return { job, point, invariants: [], ok: false, killed: false, duplicateChargeCents: 0, duplicateShipments: 0, error };
 }
 
 const ROWS: MatrixRow[] = [
@@ -76,6 +85,62 @@ describe("the job registry", () => {
     assert.equal(choice.status, "chosen");
     assert.equal(choice.status === "chosen" ? choice.job.id : "", "naive-omega");
     assert.equal(choice.status === "chosen" ? choice.red : 0, 2);
+  });
+
+  it("counts a cell that could not run apart from a red one", () => {
+    const rows = [...ROWS, notRun("legacy", "before-done"), notRun("afterlife-omega", "after-email")];
+    assert.equal(redCount(rows, "legacy"), 3, "a cell that could not run is not red");
+    assert.equal(couldNotRunCount(rows, "legacy"), 1);
+    assert.equal(redCount(rows, "afterlife-omega"), 0);
+    assert.equal(couldNotRunCount(rows, "afterlife-omega"), 1);
+    assert.equal(couldNotRunCount(rows, "naive-omega"), 0);
+    assert.equal(isRedCell(notRun("legacy", "before-done")), false);
+    assert.equal(isRedCell(row("legacy", "after-reserve", false)), true);
+    assert.equal(isRedCell(row("legacy", "after-reserve", true)), false);
+    assert.equal(couldNotRun(notRun("legacy", "before-done")), true);
+    assert.equal(couldNotRun(row("legacy", "after-reserve", false)), false);
+  });
+
+  it("never hands Tirion a job whose only non-green cells could not run", () => {
+    const jobs: CrewJob[] = [
+      { id: "a-job", operable: true, note: "", files: ["a.ts"] },
+      { id: "b-job", operable: true, note: "", files: ["b.ts"] },
+    ];
+    // a-job has two cells that could not run and no red one; b-job has one red cell.
+    const rows = [notRun("a-job", "after-reserve"), notRun("a-job", "after-email"), row("a-job", "after-charge", true), row("b-job", "after-reserve", false)];
+    const choice = choosePatient(rows, jobs);
+    assert.equal(choice.status === "chosen" ? choice.job.id : "", "b-job");
+    assert.equal(choice.status === "chosen" ? choice.red : 0, 1);
+
+    const onlyNotRun = rows.filter((candidate) => candidate.job === "a-job");
+    assert.deepEqual(choosePatient(onlyNotRun, jobs), { status: "none", reason: "no operable job has a red cell" });
+    const naiveNotRun = [...ROWS.filter((candidate) => candidate.job !== "naive-omega"), notRun("naive-omega", "after-email")];
+    assert.deepEqual(choosePatient(naiveNotRun), {
+      status: "none",
+      reason: "no operable job has a red cell; legacy is red but not operable: it is replaced by the AFTERLIFE port, not patched",
+    });
+    const afterlifeNotRun = [notRun("afterlife-omega", "after-email")];
+    assert.equal(noPatientReason(afterlifeNotRun), "no operable job has a red cell", "a job that could not run is not called red");
+  });
+
+  it("says why an operable job whose only non-green cells could not run was left alone", () => {
+    const naive = crewJobNamed("naive-omega");
+    assert.equal(triageReason(naive, 0, false, 1), "none of its cells that ran is red; 1 could not run");
+    assert.equal(triageReason(naive, 0, false, 2), "none of its cells that ran is red; 2 could not run");
+    assert.equal(triageReason(naive, 0, false), "it is green");
+    assert.equal(triageReason(naive, 1, false, 1), "another operable job had more red cells");
+    assert.equal(triageReason(crewJobNamed("afterlife-omega"), 0, false, 1), "it is the reference port");
+    const rows = [
+      ...ROWS.filter((candidate) => candidate.job !== "naive-omega"),
+      row("naive-omega", "after-reserve", true),
+      notRun("naive-omega", "after-email"),
+      notRun("afterlife-omega", "after-email"),
+    ];
+    assert.deepEqual(surgeonTriage(rows), [
+      { job: "legacy", red: 3, operated: false, reason: "it is replaced by the AFTERLIFE port, not patched" },
+      { job: "afterlife-omega", red: 0, operated: false, reason: "it is the reference port" },
+      { job: "naive-omega", red: 0, operated: false, reason: "none of its cells that ran is red; 1 could not run" },
+    ]);
   });
 
   it("gives a tie to the job registered first", () => {

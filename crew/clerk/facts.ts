@@ -12,6 +12,17 @@
 //   and those that name none whose time falls in the night's window
 //   (crew/night-window.ts: `[NIGHT_AT on the day before, NIGHT_AT on the night)`).
 //
+// From those files alone the facts also say which stuck orders no sweep has
+// judged yet (`unswept`): every order an `order_stuck` line of the night names
+// that the crew has no word on. A word is an order brought back, left alone,
+// failed or dead-lettered by the night's resurrect step or any cycle, an order
+// in Purgatory or a cycle's Purgatory, or an order the night's manifest lists.
+//
+// In the crash matrix a red cell is one that ran and broke an invariant. A cell
+// that could not run (its row has an `error`) is not red: the Autopsy lists it
+// apart, with its error. The red cells after, from the Gatekeeper's re-runs,
+// are counted as the Gatekeeper counts them.
+//
 // A file that is missing or unreadable is listed as such in `sources` and in
 // `wentWrong`, and the section that needed it is null, so the report says what
 // it does not know instead of guessing. Nothing is ever invented. The facts
@@ -56,6 +67,12 @@ export const CHILD_DEATH_EVENT = "child_died";
 export const CHILD_RESTART_EVENT = "child_restarted";
 /** The line the outage generator writes when two legacy workers ran one order. */
 export const DOUBLE_PICKED_EVENT = "double_picked";
+/** The line the outage generator writes when its kill left an order stuck in PROCESSING. */
+export const ORDER_STUCK_EVENT = "order_stuck";
+/** The night's own sweep (step 1) when it finished; it carries the Coroner's threshold as `stuckAfterMs`. */
+export const SWEEP_FINISHED_EVENT = "sweep_finished";
+/** The night's own sweep when it started. */
+export const SWEEP_STARTED_EVENT = "sweep_started";
 /** The sweep-and-resurrect cycles of a night, in `morning/`. */
 export function cyclesFileName(night: string): string {
   return `resurrect-cycles-${night}.jsonl`;
@@ -172,6 +189,14 @@ export type OutageOutcomes = {
   unknown: number;
 };
 
+/** What the outages that killed a worker left of their orders, by the log's `order_stuck` and `double_picked` lines. */
+export type KilledOrders = {
+  /** `order_stuck` lines: the kill left the order stuck in PROCESSING. */
+  stuck: number;
+  /** `double_picked` lines: a second legacy worker finished the order. */
+  doublePicked: number;
+};
+
 /** When the night began and ended, by its log, and what it cost the shop. Null where the log could not be read. */
 export type TimeOfDeath = {
   startedAt: string | null;
@@ -180,6 +205,8 @@ export type TimeOfDeath = {
   workersDied: number | null;
   /** The outages by outcome; absent without a log. */
   outcomes?: OutageOutcomes;
+  /** What the killed outages left of their orders; absent without a log, or when it has neither line (older logs). */
+  killedOrders?: KilledOrders;
 };
 
 /**
@@ -275,6 +302,9 @@ export type SurgeryFacts = {
 
 export type CellRef = { job: string; point: string };
 
+/** A crash cell that could not run, and why, as its row's `error` says. */
+export type NotRunCell = { point: string; error: string };
+
 /** The Surgeon's verdict on one job of the crash matrix, as its log line carries it under `triage`. */
 export type TriageEntry = { job: string; red: number; operated: boolean; reason: string };
 
@@ -282,9 +312,14 @@ export type TriageEntry = { job: string; red: number; operated: boolean; reason:
 export type JobAutopsy = {
   job: string;
   cells: number;
+  /** Its cells that ran and broke an invariant. A cell that could not run is not red. */
   redBefore: number;
   /** The crash points it was red at, in the matrix's order. */
   redPoints: string[];
+  /** Its cells that could not run, with their error, in the matrix's order; absent when every cell ran. */
+  couldNotRun?: NotRunCell[];
+  /** How many of its cells ran; there only with `couldNotRun`. */
+  cellsRan?: number;
   /** Whether the Surgeon operated on it: a pull request in the Gatekeeper's records, or the Surgeon's triage, says so. */
   operated: boolean;
   /** Red cells of the Gatekeeper's last judged re-run of its pull request, on its branch; null when none was judged. */
@@ -299,7 +334,10 @@ export type AutopsyFacts = {
   /** Whether it is matrix-latest.json, as tonight's matrix was missing. */
   latest: boolean;
   cells: number;
+  /** The cells that ran and broke an invariant. */
   redBefore: CellRef[];
+  /** The cells that could not run, with their error; absent when every cell ran. They are not red. */
+  couldNotRun?: (CellRef & { error: string })[];
   /** Red cells of the Gatekeeper's last judged re-run of each pull request; null when it re-ran none. */
   redAfter: CellRef[] | null;
   /**
@@ -332,6 +370,27 @@ export type CostLine = { what: string; usd: number };
 /** Model cost, in dollars, rounded to the micro-dollar; renderers show it to the cent. */
 export type Bill = { lines: CostLine[]; totalUsd: number };
 
+/** An order an outage left stuck that no sweep has judged yet: the crew has no word on it. */
+export type UnsweptOrder = {
+  orderId: string;
+  /** When its `order_stuck` line was written, ISO. */
+  stuckAt: string;
+  /** The crash point its legacy worker was killed at, when the line carries one. */
+  point?: string;
+  /** Whole minutes from `stuckAt` to the night's sweep; absent without a sweep line, or when it got stuck after the sweep. */
+  minutesBeforeSweep?: number;
+};
+
+/** The night's own sweep, as its log lines say. */
+export type NightSweep = {
+  /** When it ran: its last `sweep_finished` line, else its last `sweep_started` line. */
+  at: string;
+  /** The Coroner's threshold, when the `sweep_finished` line carries `stuckAfterMs`; older nights' lines do not. */
+  stuckAfterMs?: number;
+  /** `stuckAfterMs` in minutes, to two decimals, as the report says it. */
+  stuckAfterMinutes?: number;
+};
+
 export type NightFacts = {
   night: string;
   /** How the night ran, as its log says; null when the log does not say. */
@@ -342,6 +401,15 @@ export type NightFacts = {
   resurrection: ResurrectionTotals | null;
   /** The manifest's orders and those the shift's cycles left; null when the manifest could not be read and no cycle left any. */
   purgatory: PurgatoryOrder[] | null;
+  /**
+   * Orders the outages left stuck that no sweep has judged yet, in the order
+   * they got stuck (unsweptOf). Null when the log could not be read, or when
+   * the log names stuck orders but a resurrection summary that did something
+   * names no order ids, so nobody can tell which orders it covered.
+   */
+  unswept: UnsweptOrder[] | null;
+  /** The night's own sweep, by its log; null when the log could not be read or has no sweep line. */
+  nightSweep: NightSweep | null;
   /** Null when the Gatekeeper's records folder could not be read. */
   surgery: SurgeryFacts[] | null;
   /** Null when no crash matrix could be read. */
@@ -877,19 +945,143 @@ export function outageOutcomesOf(events: readonly NightEvent[]): OutageOutcomes 
   return counts;
 }
 
-/** When the night began and ended, how many outages it had and how they went, and how many workers died; null without a log. */
+/** The log's `order_stuck` and `double_picked` lines, counted; undefined when it has neither, as older logs do not. */
+export function killedOrdersOf(events: readonly NightEvent[]): KilledOrders | undefined {
+  const stuck = countEvents(events, new Set([ORDER_STUCK_EVENT]));
+  const doublePicked = countEvents(events, new Set([DOUBLE_PICKED_EVENT]));
+  return stuck === 0 && doublePicked === 0 ? undefined : { stuck, doublePicked };
+}
+
+/**
+ * When the night began and ended, how many outages it had and how they went,
+ * what the killed ones left of their orders, and how many workers died; null
+ * without a log.
+ */
 export function timeOfDeathOf(log: EventLog | null): TimeOfDeath {
   if (log === null) {
     return { startedAt: null, endedAt: null, outages: null, workersDied: null };
   }
   const times = log.events.map((event) => event.at).sort(compareText);
+  const killedOrders = killedOrdersOf(log.events);
   return {
     startedAt: times.at(0) ?? null,
     endedAt: times.at(-1) ?? null,
     outages: countEvents(log.events, OUTAGE_EVENTS),
     workersDied: countEvents(log.events, WORKER_DEATH_EVENTS),
     outcomes: outageOutcomesOf(log.events),
+    ...(killedOrders === undefined ? {} : { killedOrders }),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Stuck orders no sweep has judged yet
+
+const MINUTE_MS = 60_000;
+
+/** `ms` in minutes, to two decimals. */
+function minutesOf(ms: number): number {
+  return Math.round((ms / MINUTE_MS) * 100) / 100;
+}
+
+/**
+ * The night's own sweep: when it ran, by its last `sweep_finished` line, else
+ * its last `sweep_started` line, and the Coroner's threshold when the
+ * `sweep_finished` line carries it as `stuckAfterMs`. Null without either line.
+ */
+export function nightSweepOf(events: readonly NightEvent[]): NightSweep | null {
+  const finished = events.findLast((event) => eventKey(event.event) === SWEEP_FINISHED_EVENT);
+  const line = finished ?? events.findLast((event) => eventKey(event.event) === SWEEP_STARTED_EVENT);
+  if (line === undefined) {
+    return null;
+  }
+  const threshold = finished?.detail.stuckAfterMs;
+  return isNonNegativeInteger(threshold)
+    ? { at: line.at, stuckAfterMs: threshold, stuckAfterMinutes: minutesOf(threshold) }
+    : { at: line.at };
+}
+
+/** What the crew left that can say an order was swept. */
+export type CrewWord = {
+  manifest: Manifest | null;
+  /** The night's own resurrect summary. */
+  own: ResurrectionFacts | null;
+  cycles: CycleLog | null;
+  /** Who waits for a person, as the facts say (purgatoryWithCycles). */
+  purgatory: readonly PurgatoryOrder[] | null;
+};
+
+/** A summary that did something but names no order ids, as one written before the ids were recorded: nobody can tell which orders it covered. */
+function namesNoOrders(summary: ResurrectionFacts): boolean {
+  const acted = summary.resurrected + summary.skipped + summary.failed + summary.deadLettered;
+  return summary.orders === undefined && acted > 0;
+}
+
+function summaryOrderIds(summary: ResurrectionFacts): string[] {
+  const orders = summary.orders;
+  return orders === undefined ? [] : [...orders.resurrected, ...orders.skipped, ...orders.failed, ...orders.deadLettered];
+}
+
+/**
+ * Every order the crew has a word on: brought back, left alone, failed or
+ * dead-lettered by the night's resurrect step or any cycle; in Purgatory or a
+ * cycle's Purgatory; or listed in the night's manifest, which the night's sweep
+ * judged. Null when a summary that did something names no order ids.
+ */
+export function ordersWithWord(word: CrewWord): Set<string> | null {
+  const records: CycleRecord[] = word.cycles?.records ?? [];
+  const summaries: ResurrectionFacts[] = word.own === null ? [...records] : [word.own, ...records];
+  if (summaries.some(namesNoOrders)) {
+    return null;
+  }
+  return new Set([
+    ...summaries.flatMap(summaryOrderIds),
+    ...records.flatMap((record) => record.purgatory.map((order) => order.orderId)),
+    ...(word.purgatory ?? []).map((order) => order.orderId),
+    ...(word.manifest?.entries ?? []).map((entry) => entry.orderId),
+  ]);
+}
+
+/** Whole minutes from `from` to `to`; undefined when either is not a time, or `to` comes first. */
+function minutesBetween(from: string, to: string): number | undefined {
+  const ms = Date.parse(to) - Date.parse(from);
+  return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms / MINUTE_MS) : undefined;
+}
+
+function unsweptOrder(event: NightEvent, orderId: string, sweep: NightSweep | null): UnsweptOrder {
+  const point = fieldText(event, ["point"]);
+  const order: UnsweptOrder = { orderId, stuckAt: event.at, ...(point === undefined ? {} : { point }) };
+  const minutes = sweep === null ? undefined : minutesBetween(event.at, sweep.at);
+  return minutes === undefined ? order : { ...order, minutesBeforeSweep: minutes };
+}
+
+/**
+ * The stuck orders no sweep has judged yet: every order an `order_stuck` line
+ * of the night names (by `order_id`) that the crew has no word on
+ * (ordersWithWord), each once, in the order they got stuck. A `double_picked`
+ * order was finished by a second worker, so it is never one. Empty when the log
+ * names no stuck order; null without a log, or when the log names stuck orders
+ * and a summary names no order ids, so nobody can tell.
+ */
+export function unsweptOf(log: EventLog | null, word: CrewWord, sweep: NightSweep | null): UnsweptOrder[] | null {
+  if (log === null) {
+    return null;
+  }
+  const stuck = log.events.filter((event) => eventKey(event.event) === ORDER_STUCK_EVENT);
+  if (stuck.length === 0) {
+    return [];
+  }
+  const said = ordersWithWord(word);
+  if (said === null) {
+    return null;
+  }
+  const orders: UnsweptOrder[] = [];
+  for (const event of stuck) {
+    const orderId = fieldText(event, ["order_id", "orderId"]);
+    if (orderId !== undefined && !said.has(orderId) && !orders.some((order) => order.orderId === orderId)) {
+      orders.push(unsweptOrder(event, orderId, sweep));
+    }
+  }
+  return orders.sort((a, b) => compareText(a.stuckAt, b.stuckAt));
 }
 
 function addClasses(a: Readonly<Record<string, number>>, b: Readonly<Record<string, number>>): Record<string, number> {
@@ -1141,6 +1333,19 @@ function redAfterFor(job: string, gates: readonly GateRecord[]): number | null {
   return lastJudged === undefined ? null : lastJudged.findings.redCells.filter((cell) => !cell.ok).length;
 }
 
+/**
+ * Whether a cell ran and broke an invariant, as crew/jobs.ts counts red. A cell
+ * that could not run has an `error`, and is not red.
+ */
+function isRedCell(row: MatrixRow): boolean {
+  return !row.ok && row.error === undefined;
+}
+
+/** The cells of `rows` that could not run, with their error, in the matrix's order. */
+function notRunCells(rows: readonly MatrixRow[]): (CellRef & { error: string })[] {
+  return rows.flatMap((row) => (row.error === undefined ? [] : [{ job: row.job, point: row.point, error: row.error }]));
+}
+
 function jobAutopsy(
   job: string,
   rows: readonly MatrixRow[],
@@ -1148,13 +1353,15 @@ function jobAutopsy(
   triage: ReadonlyMap<string, TriageEntry>,
 ): JobAutopsy {
   const own = rows.filter((row) => row.job === job);
-  const red = own.filter((row) => !row.ok);
+  const red = own.filter(isRedCell);
+  const notRun = notRunCells(own).map((cell) => ({ point: cell.point, error: cell.error }));
   const operated = gates.some((record) => record.job === job) || triage.get(job)?.operated === true;
   return {
     job,
     cells: own.length,
     redBefore: red.length,
     redPoints: red.map((row) => row.point),
+    ...(notRun.length === 0 ? {} : { couldNotRun: notRun, cellsRan: own.length - notRun.length }),
     operated,
     redAfter: redAfterFor(job, gates),
     reason: operated ? null : (triage.get(job)?.reason ?? null),
@@ -1171,13 +1378,19 @@ export function jobAutopsies(
   return [...new Set(rows.map((row) => row.job))].map((job) => jobAutopsy(job, rows, gates, triage));
 }
 
-/** The crash matrix in numbers, with the red cells before and after the Gatekeeper's re-runs, whole and per job. */
+/**
+ * The crash matrix in numbers, with the red cells before and after the
+ * Gatekeeper's re-runs, whole and per job, and the cells that could not run,
+ * which are not red.
+ */
 export function autopsyOf(matrix: MatrixFile, gates: readonly GateRecord[], events: readonly NightEvent[] = []): AutopsyFacts {
+  const notRun = notRunCells(matrix.rows);
   return {
     file: matrix.file,
     latest: matrix.latest,
     cells: matrix.rows.length,
-    redBefore: matrix.rows.filter((row) => !row.ok).map(cellOf),
+    redBefore: matrix.rows.filter(isRedCell).map(cellOf),
+    ...(notRun.length === 0 ? {} : { couldNotRun: notRun }),
     redAfter: redAfterOf(gates),
     jobs: jobAutopsies(matrix.rows, gates, events),
     duplicateChargeCents: matrix.rows.reduce((sum, row) => sum + row.duplicateChargeCents, 0),
@@ -1446,13 +1659,17 @@ export function assembleFacts(night: string, inputs: NightInputs): NightFacts {
   const cycles = inputs.cycles?.value ?? null;
   const events = log?.events ?? [];
   const resurrection = resurrectionTotals(inputs.resurrection.value, cycles);
+  const purgatory = purgatoryWithCycles(manifest, cycles, inputs.resurrection.value);
+  const nightSweep = nightSweepOf(events);
   return {
     night,
     mode: nightModeOf(events),
     sources,
     timeOfDeath: timeOfDeathOf(log),
     resurrection,
-    purgatory: purgatoryWithCycles(manifest, cycles, inputs.resurrection.value),
+    purgatory,
+    unswept: unsweptOf(log, { manifest, own: inputs.resurrection.value, cycles, purgatory }, nightSweep),
+    nightSweep,
     surgery: gates === null ? null : gates.map(surgeryOf),
     autopsy: matrix === null ? null : autopsyOf(matrix, gates ?? [], events),
     wentWrong: [

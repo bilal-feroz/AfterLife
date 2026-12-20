@@ -20,6 +20,7 @@ import { gateRecordsDir, keylessHands, keylessPaths, readPullRequests, remoteHea
 import { nightStateDir } from "./night.ts";
 import { execCommand, mustSucceed } from "./surgeon/exec.ts";
 import {
+  couldNotRunByJob,
   gatePlanOf,
   gateStep,
   gateSummary,
@@ -159,6 +160,26 @@ describe("the steps' log lines", () => {
       "ran 9 crash cells: legacy red at 3 crash points, naive-omega red at 2 crash points, afterlife-omega green",
     );
     assert.equal(probeSummary([]), "ran 0 crash cells");
+    // Cells that could not run, as the night of 2026-12-20 had: named apart from the red ones, and never counted red.
+    const notRun = (job: string, point: MatrixRow["point"]): MatrixRow => ({
+      job,
+      point,
+      invariants: [],
+      ok: false,
+      killed: false,
+      duplicateChargeCents: 0,
+      duplicateShipments: 0,
+      error: "fetch failed",
+    });
+    const withNotRun = [...ROWS, notRun("legacy", "before-done"), notRun("afterlife-omega", "after-email")];
+    assert.equal(
+      probeSummary(withNotRun),
+      "ran 11 crash cells: legacy red at 3 crash points and 1 could not run, naive-omega red at 2 crash points, afterlife-omega green and 1 could not run",
+    );
+    assert.deepEqual(redByJob(withNotRun), { legacy: 3, "naive-omega": 2, "afterlife-omega": 0 });
+    assert.deepEqual(couldNotRunByJob(withNotRun), { legacy: 1, "naive-omega": 0, "afterlife-omega": 1 });
+    assert.deepEqual(couldNotRunByJob(ROWS), { legacy: 0, "naive-omega": 0, "afterlife-omega": 0 });
+    assert.equal(probeSummary([notRun("legacy", "before-done")]), "ran 1 crash cell: legacy green and 1 could not run");
     assert.equal(
       operateSummary("naive-omega", 1, { branch: "night/x/naive-omega", prNumber: 4, outcome: { status: "completed" } }),
       "handed naive-omega (red at 1 crash point) to Tirion, who ended completed; opened pull request #4 from night/x/naive-omega",
@@ -261,6 +282,7 @@ describe("sweep and resurrect against a shop", () => {
     assert.ok(existsSync(String(swept.markdown)));
     assert.equal(swept.entries, 1);
     assert.equal(swept.summary, "swept the shop: 1 order in the Recovery Manifest (SAFE_EXECUTE 1)");
+    assert.equal(swept.stuckAfterMs, 5 * MINUTE, "the sweep's line says when an order counts as stuck");
 
     const resurrected = await resurrectStep(config, NIGHT, String(swept.manifest));
     assert.equal(resurrected.queued, 1);
