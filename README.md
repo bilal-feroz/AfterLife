@@ -2,8 +2,10 @@
 
 **A night crew that resurrects crashed background jobs on evidence, not hope.**
 
-> 03:12 AM. The order worker dies. The customer was charged, the order is stuck in `PROCESSING`, and the job log says `SUCCESS`.
+> 00:45 IST, on the live night shift. An outage kills the order worker just after it charged the customer's card, and order `ord_1_000225` is stuck in `PROCESSING`.
 > Restart it and you charge them twice. Leave it and you lose the order.
+>
+> (Two real lines from [that night's log](runs/2026-12-20-live-shift/night-shift.log). The crew brought the order back at 01:19.)
 
 AFTERLIFE is a team of AI agents that takes the night shift for the most dreaded on-call chore there is: cleaning up after background jobs that died halfway through. Every night it
 
@@ -17,6 +19,11 @@ AFTERLIFE is a team of AI agents that takes the night shift for the most dreaded
 Built for the [WeMakeDevs Night Shift hackathon](https://www.wemakedevs.org/hackathons/nightshift) with **Tirion** (Sonar's coding agent), **SonarQube Cloud** and **Omega** (Future AGI's agent framework).
 
 ## What it shows so far
+
+**A live night, unattended.** On the night of 19 December 2026 the crew ran live and alone for **6 hours 26 minutes**, from 23:49 to 06:15 IST. [The run](runs/2026-12-20-live-shift) keeps its logs byte for byte, with checksums, and its [Morning Report](runs/2026-12-20-live-shift/morning/2026-12-20.md).
+- 15 outages killed legacy workers mid-order. 14 of them left an order stuck, and the crew's sweeps, every 30 minutes, brought 13 back.
+- At 06:04 the Chaos Lab found `naive-omega` red at 2 crash points. Tirion fixed it in 4 minutes for $1.57, and the Surgeon opened [pull request #20](https://github.com/bilal-feroz/AfterLife/pull/20). CI and the SonarQube Cloud quality gate passed in round 1, and the Gatekeeper left the merge to a person.
+- What did not go well is written down too. The report's "What went wrong" lists two crash cells that could not run and two workers on one order at 04:30. One order, stuck at 05:44, was too young for the night's sweep, and the run was stopped before the next one, so it is still stuck.
 
 **The crash matrix.** Each job is killed with a real `SIGKILL` at each of 7 crash points, restarted the way its team would restart it, and checked against [seven business invariants](docs/ARCHITECTURE.md#invariants) (`node chaos/matrix-cli.ts`, about 90 seconds):
 
@@ -160,7 +167,7 @@ Settings: `TIRION_BIN` (default `tirion`; a `.ts` path runs through Node), `TIRI
 
 Where Tirion's shell tool hangs (as it does on some Windows machines), turn it off with `TIRION_EXTRA_ARGS='["--deny-tool","shell"]'`. The task file then tells Tirion that it cannot run commands, and that the Gatekeeper runs `npm test` and the crash matrix after the surgery. A value that is not a JSON array of non-empty strings stops the Surgeon with an error before it does anything.
 
-**Manual check against the real Tirion (not done yet; a person runs it):** on a throwaway base branch with `gh` signed in, run
+**Against the real Tirion.** The [live night shift](runs/2026-12-20-live-shift) ran the Surgeon with the real Tirion: session `sess_4601c1b54b8e8b46` fixed `naive-omega`, and the Surgeon pushed `night/2026-12-20/naive-omega` and opened [pull request #20](https://github.com/bilal-feroz/AfterLife/pull/20). To run one surgery on its own, on a throwaway base branch with `gh` signed in, run
 
 ```sh
 node --input-type=module -e "import { readFileSync } from 'node:fs'; import { operate } from './crew/surgeon/operate.ts'; const job = JSON.parse(readFileSync('crew/surgeon/fixtures/legacy-job.json', 'utf8')); console.log(await operate({ night: '2026-12-18', job, repo: '.' }));"
@@ -202,6 +209,12 @@ An optional Omega agent pass (`crew/clerk/voice.ts`) rewrites the Markdown and t
 - **SonarQube Cloud** analyses every push and pull request, and its quality gate decides what merges.
 - **Omega** (Future AGI) runs the crew: workflows with checkpoints, durable-task sagas, work queues, scheduling and the CLI-subagent supervisor that runs Tirion.
 - **Claude Code** (Anthropic) was used alongside them, as planner and reviewer. It researched the hackathon and the sponsor tools, and wrote the specs in `docs/tasks`, `docs/ARCHITECTURE.md`, `docs/omega-notes.md`, this README, the CI workflow and `scripts/tirion-task.ps1`. It also read every diff Tirion produced, ran the type check, the tests and live probes, and wrote the review notes in `docs/build-log/*.review-*.md` that went back to Tirion's session.
+
+For the videos only (none of these touched the project's code):
+- **Kokoro** (open-weight text-to-speech) reads the narration in the project's videos.
+- **faster-whisper** (speech recognition) checked that each narration says what its script says.
+- **ChatGPT** image generation (OpenAI) drew the illustrations in the explainer-style cut of the Morning Report video.
+- **Claude Code** wrote the narration and cut the videos. The demo video uses only real material: Tirion's own session exports, this repo's logs and public pages, and a run of `pull-the-plug.ts` recorded on 20 Dec 2026.
 
 A note on how the build ran: on the Windows machine this was built on, every shell command Tirion started hung, because its sandbox spawner left the child process suspended. So every build session ran with `--deny-tool shell`. Tirion wrote the code and tests, and the reviewer ran them and sent failures back to the same session.
 
