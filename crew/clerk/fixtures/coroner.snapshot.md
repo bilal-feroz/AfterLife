@@ -28,11 +28,11 @@ Money protected: $99.98 in duplicate charges that never happened.
 
 ## Autopsy
 
-5 cells in the crash matrix; red before: 4.
+5 cells in the crash matrix; red before: 3; 1 could not run.
 
 - **legacy**: red at 2 (after-charge-before-ack, after-charge); not operated.
 - **naive-omega**: red at 1 before (after-shipment-before-ack); 0 on its branch after the fix.
-- **afterlife-omega**: red at 1 (after-email); not operated.
+- **afterlife-omega**: green at the 1 crash point that ran; after-email could not run.
 
 Duplicate charges across the matrix: $199.96; duplicate shipments: 1.
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gatherFacts, SOURCES, type NightFacts } from "../facts.ts";
+import { gatherFacts, SOURCES, type JobAutopsy, type NightFacts, type UnsweptOrder } from "../facts.ts";
 import { unsupportedNumbers } from "../numbers.ts";
 import { FIXTURE_NIGHT, fixtureFacts, writeFixtureNight } from "../testing.ts";
 import { headingsOf } from "../voice.ts";
@@ -213,7 +213,7 @@ describe("the coroner style", () => {
         "3 orders resurrected, $99.98 protected.",
         "2 orders need you.",
         "Surgery: #12 merged.",
-        "Red cells: 4 before; naive-omega 1 before, 0 after on its branch.",
+        "Red cells: 3 before; naive-omega 1 before, 0 after on its branch; 1 could not run.",
         "8 things went wrong.",
         "Bill: $0.67.",
       ].join("\n"),
@@ -456,6 +456,229 @@ describe("the coroner style", () => {
       lead: "naive-omega",
       text: ": green at 1 crash point.",
     });
+  });
+
+  it("names the cells that could not run apart from the red ones, in the Autopsy and the short version", () => {
+    const legacyRed = LEGACY_POINTS.filter((point) => point !== "before-done");
+    const night = keylessNight();
+    const autopsy = night.autopsy;
+    assert.ok(autopsy !== null);
+    const jobs: JobAutopsy[] = [
+      {
+        job: "legacy",
+        cells: 7,
+        redBefore: 6,
+        redPoints: legacyRed,
+        couldNotRun: [{ point: "before-done", error: "fetch failed" }],
+        cellsRan: 6,
+        operated: false,
+        redAfter: null,
+        reason: "it is replaced by the AFTERLIFE port, not patched",
+      },
+      { job: "naive-omega", cells: 7, redBefore: 2, redPoints: ["after-charge-before-ack", "after-shipment-before-ack"], operated: true, redAfter: 0, reason: null },
+      {
+        job: "afterlife-omega",
+        cells: 7,
+        redBefore: 0,
+        redPoints: [],
+        couldNotRun: [{ point: "after-email", error: "fetch failed" }],
+        cellsRan: 6,
+        operated: false,
+        redAfter: null,
+        reason: "it is the reference port",
+      },
+    ];
+    const facts: NightFacts = {
+      ...night,
+      autopsy: {
+        ...autopsy,
+        redBefore: autopsy.redBefore.filter((cell) => cell.point !== "before-done"),
+        couldNotRun: [
+          { job: "afterlife-omega", point: "after-email", error: "fetch failed" },
+          { job: "legacy", point: "before-done", error: "fetch failed" },
+        ],
+        jobs,
+      },
+    };
+    const report = coroner.render(facts);
+    assert.equal(
+      section(report.markdown, "Autopsy"),
+      [
+        "## Autopsy",
+        "",
+        "21 cells in the crash matrix; red before: 8; 2 could not run.",
+        "",
+        `- **legacy**: red at 6 (${legacyRed.join(", ")}); before-done could not run; not operated, because it is replaced by the AFTERLIFE port, not patched.`,
+        "- **naive-omega**: red at 2 before (after-charge-before-ack, after-shipment-before-ack); 0 on its branch after the fix.",
+        "- **afterlife-omega**: green at the 6 crash points that ran; after-email could not run.",
+        "",
+        "Duplicate charges across the matrix: $199.96; duplicate shipments: 1.",
+        "",
+      ].join("\n"),
+    );
+    assert.ok(report.short.split("\n").includes("Red cells: 8 before; naive-omega 2 before, 0 after on its branch; 2 could not run."), report.short);
+    assertNoInventedNumbers(facts);
+    const notRerun: NightFacts = { ...facts, autopsy: { ...facts.autopsy!, jobs: jobs.map((job) => ({ ...job, redAfter: null })) } };
+    assert.ok(coroner.render(notRerun).short.split("\n").includes("Red cells: 8 before, not re-run; 2 could not run."));
+
+    const operated = jobs[1];
+    assert.ok(operated !== undefined);
+    assert.deepEqual(jobAutopsyLine({ ...operated, couldNotRun: [{ point: "after-email", error: "x" }, { point: "before-done", error: "y" }], cellsRan: 5 }), {
+      kind: "li",
+      lead: "naive-omega",
+      text: ": red at 2 before (after-charge-before-ack, after-shipment-before-ack); after-email and before-done could not run; 0 on its branch after the fix.",
+    });
+    assert.deepEqual(jobAutopsyLine({ job: "cron", cells: 1, redBefore: 0, redPoints: [], couldNotRun: [{ point: "after-email", error: "x" }], cellsRan: 0, operated: false, redAfter: null, reason: null }), {
+      kind: "li",
+      lead: "cron",
+      text: ": no cell ran; after-email could not run.",
+    });
+    assert.deepEqual(jobAutopsyLine({ job: "cron", cells: 2, redBefore: 0, redPoints: [], couldNotRun: [{ point: "after-email", error: "x" }], cellsRan: 1, operated: false, redAfter: null, reason: null }), {
+      kind: "li",
+      lead: "cron",
+      text: ": green at the 1 crash point that ran; after-email could not run.",
+    });
+  });
+
+  it("accounts for every outage in Time of death by the order_stuck and double_picked lines, and keeps today's wording without them", () => {
+    const base = fixtureFacts();
+    const timeOf = (facts: NightFacts): string => section(coroner.render(facts).markdown, "Time of death");
+    const live = {
+      ...base.timeOfDeath,
+      outages: 15,
+      workersDied: 15,
+      outcomes: { killed: 15, missed: 0, failed: 0, unknown: 0 },
+      killedOrders: { stuck: 14, doublePicked: 1 },
+    };
+    const liveFacts: NightFacts = { ...base, timeOfDeath: live };
+    assert.match(
+      timeOf(liveFacts),
+      /^15 outages: 15 killed a legacy worker mid-job, 14 left an order stuck and 1 order was finished by a second worker; 15 workers died on the table\.$/m,
+    );
+    assertNoInventedNumbers(liveFacts);
+    const stuckOnly = { ...base, timeOfDeath: { ...live, outcomes: { killed: 3, missed: 1, failed: 0, unknown: 0 }, outages: 4, killedOrders: { stuck: 3, doublePicked: 0 } } };
+    assert.match(timeOf(stuckOnly), /^4 outages: 3 killed a legacy worker mid-job, 3 left an order stuck, 1 missed \(the order finished first\); /m);
+    const twice = { ...base, timeOfDeath: { ...live, outcomes: { killed: 2, missed: 0, failed: 0, unknown: 0 }, outages: 2, killedOrders: { stuck: 0, doublePicked: 2 } } };
+    assert.match(timeOf(twice), /^2 outages: 2 killed a legacy worker mid-job, 2 orders were finished by a second worker; /m);
+    assert.match(timeOf(base), /^2 outages: 1 killed a legacy worker mid-job, 1 failed; 1 worker died on the table\.$/m, "older logs keep today's wording");
+  });
+
+  describe("a stuck order no sweep has judged yet", () => {
+    const order: UnsweptOrder = { orderId: "ord_1_001420", stuckAt: "2026-12-20T00:14:17.891Z", point: "after-email", minutesBeforeSweep: 20 };
+    const sweepAt = "2026-12-20T00:34:40.641Z";
+
+    /** The fixture night without its dead letter, which Purgatory would list, with these stuck orders, sweep and Purgatory. */
+    function nightWith(unswept: UnsweptOrder[] | null, nightSweep: NightFacts["nightSweep"], purgatory: NightFacts["purgatory"] = []): NightFacts {
+      const base = fixtureFacts();
+      const resurrection = base.resurrection === null ? null : { ...base.resurrection, deadLettered: 0 };
+      return { ...base, resurrection, unswept, nightSweep, purgatory };
+    }
+
+    it("is named after the money line, with the Coroner's threshold when the night's sweep line carries it", () => {
+      const facts = nightWith([order], { at: sweepAt, stuckAfterMs: 1_800_000, stuckAfterMinutes: 30 });
+      const resurrected = section(coroner.render(facts, { timeZone: "Asia/Kolkata" }).markdown, "Resurrected");
+      assert.equal(
+        resurrected,
+        [
+          "## Resurrected",
+          "",
+          "3 orders brought back (RESUME 1, SAFE_EXECUTE 2).",
+          "",
+          "Money protected: $99.98 in duplicate charges that never happened.",
+          "",
+          "Not swept yet: 1 order the outages left stuck. ord_1_001420, stuck since 05:44 IST, 20 minutes before the night's sweep at 06:04 IST; the Coroner calls an order stuck after 30 minutes, so the next sweep takes it.",
+          "",
+          "3 orders were left alone, as the manifest ordered.",
+          "",
+        ].join("\n"),
+      );
+      assertNoInventedNumbers(facts, "Asia/Kolkata");
+    });
+
+    it("guesses no threshold the night's sweep line does not carry, and no sweep time the log does not have", () => {
+      const noThreshold = coroner.render(nightWith([order], { at: sweepAt }), { timeZone: "Asia/Kolkata" }).markdown;
+      assert.ok(
+        noThreshold.includes(
+          "Not swept yet: 1 order the outages left stuck. ord_1_001420, stuck since 05:44 IST, 20 minutes before the night's sweep at 06:04 IST; the next sweep looks at it again.",
+        ),
+        noThreshold,
+      );
+      assert.doesNotMatch(noThreshold, /calls an order stuck/);
+      const { minutesBeforeSweep: _minutes, ...noSweepOrder } = order;
+      const noSweep = coroner.render(nightWith([noSweepOrder], null), { timeZone: "Asia/Kolkata" }).markdown;
+      assert.ok(noSweep.includes("Not swept yet: 1 order the outages left stuck. ord_1_001420, stuck since 05:44 IST; the next sweep looks at it again."), noSweep);
+      // Older than the threshold at the sweep: the threshold does not explain it, so it is not given as the reason.
+      const old = coroner.render(nightWith([{ ...order, minutesBeforeSweep: 45 }], { at: sweepAt, stuckAfterMs: 1_800_000, stuckAfterMinutes: 30 })).markdown;
+      assert.match(old, /45 minutes before the night's sweep at 00:34 UTC; the next sweep looks at it again\./);
+      const late = coroner.render(nightWith([noSweepOrder], { at: "2026-12-20T00:10:00.000Z" })).markdown;
+      assert.match(late, /ord_1_001420, stuck since 00:14 UTC, after the night's sweep at 00:10 UTC; the next sweep looks at it again\./);
+      const close = coroner.render(nightWith([{ ...order, minutesBeforeSweep: 0 }], { at: sweepAt })).markdown;
+      assert.match(close, /less than a minute before the night's sweep/);
+    });
+
+    it("lists several orders one line each, as Purgatory lists its orders", () => {
+      const second: UnsweptOrder = { orderId: "ord_1_001455", stuckAt: "2026-12-20T00:30:00.000Z", minutesBeforeSweep: 4 };
+      const facts = nightWith([order, second], { at: sweepAt, stuckAfterMs: 1_800_000, stuckAfterMinutes: 30 });
+      const resurrected = section(coroner.render(facts).markdown, "Resurrected");
+      assert.ok(
+        resurrected.includes(
+          [
+            "Not swept yet: 2 orders the outages left stuck.",
+            "",
+            "- **ord_1_001420**: stuck since 00:14 UTC, 20 minutes before the night's sweep at 00:34 UTC; the Coroner calls an order stuck after 30 minutes, so the next sweep takes it.",
+            "- **ord_1_001455**: stuck since 00:30 UTC, 4 minutes before the night's sweep at 00:34 UTC; the Coroner calls an order stuck after 30 minutes, so the next sweep takes it.",
+          ].join("\n"),
+        ),
+        resurrected,
+      );
+      assertNoInventedNumbers(facts);
+    });
+
+    it("turns Purgatory's all-clear and the short version's into a word about the orders still waiting", () => {
+      const one = coroner.render(nightWith([order], { at: sweepAt }));
+      assert.ok(section(one.markdown, "Purgatory: needs you").includes("Nobody in purgatory, but 1 order is still waiting for its sweep (see Resurrected)."));
+      assert.doesNotMatch(one.markdown, /Enjoy your coffee/);
+      assert.match(one.short, /^Nobody needs you; 1 order waits for its sweep\.$/m);
+
+      const second: UnsweptOrder = { ...order, orderId: "ord_2" };
+      const two = coroner.render(nightWith([order, second], { at: sweepAt }));
+      assert.ok(two.markdown.includes("Nobody in purgatory, but 2 orders are still waiting for their sweep (see Resurrected)."));
+      assert.match(two.short, /^Nobody needs you; 2 orders wait for their sweep\.$/m);
+
+      const withPurgatory = coroner.render(nightWith([order], { at: sweepAt }, fixtureFacts().purgatory));
+      assert.doesNotMatch(section(withPurgatory.markdown, "Purgatory: needs you"), /still waiting|Nobody/);
+      assert.match(withPurgatory.short, /^2 orders need you; 1 order waits for its sweep\.$/m);
+      assert.match(coroner.render(nightWith([order], null, null)).short, /^Purgatory: no manifest; 1 order waits for its sweep\.$/m);
+
+      for (const unswept of [[], null]) {
+        const quiet = coroner.render(nightWith(unswept, null));
+        assert.ok(quiet.markdown.includes("Nobody in purgatory. Enjoy your coffee."));
+        assert.match(quiet.short, /^Nobody needs you\.$/m);
+        assert.doesNotMatch(quiet.markdown, /Not swept yet/);
+      }
+    });
+  });
+
+  it("files the night of 2026-12-20 from its own files as the snapshot says: ord_1_001420 not swept yet, 8 red cells and 2 that could not run", async () => {
+    const folder = join(fixtures, "live-shift-2026-12-20");
+    const dirs = { morning: join(folder, "morning"), gate: join(folder, "gate"), runs: join(folder, "runs") };
+    const facts = await gatherFacts("2026-12-20", dirs, 34 * 60_000);
+    const report = coroner.render(facts, { timeZone: "Asia/Kolkata" });
+    assert.equal(report.markdown, snapshot("coroner.live-shift.snapshot.md"));
+    assert.equal(
+      report.short,
+      [
+        "Coroner's report, night of 2026-12-20.",
+        "15 outages, 15 workers dead.",
+        "13 orders resurrected, $1537.72 protected.",
+        "Nobody needs you; 1 order waits for its sweep.",
+        "Surgery: #20 ready to merge.",
+        "Red cells: 8 before; naive-omega 2 before, 0 after on its branch; 2 could not run.",
+        "3 things went wrong.",
+        "Bill: $1.57.",
+      ].join("\n"),
+    );
+    assertNoInventedNumbers(facts, "Asia/Kolkata");
   });
 
   it("names a needs-human pull request even when its reason was lost", () => {
