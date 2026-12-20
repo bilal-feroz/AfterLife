@@ -5,10 +5,13 @@
 // - naive-omega: operable. Tirion may change the port and its test.
 // - afterlife-omega: the reference port. Not operable.
 //
-// The Surgeon takes the operable job with the most red cells. The Gatekeeper
-// re-runs that job's cells on the Surgeon's branch, so an operable job also
-// names its script and the export that runs (or resumes) one order: the
-// branch's copy of that code is what the re-run kills and restarts.
+// The Surgeon takes the operable job with the most red cells. A red cell is
+// one that ran and broke an invariant; a cell that could not run (its row has
+// an `error`, such as a dropped connection) is not red, as nothing in the
+// job's code can fix it. The Gatekeeper re-runs that job's cells on the
+// Surgeon's branch, so an operable job also names its script and the export
+// that runs (or resumes) one order: the branch's copy of that code is what the
+// re-run kills and restarts.
 
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -77,9 +80,24 @@ export function crewJobNamed(id: string, jobs: readonly CrewJob[] = CREW_JOBS): 
   return job;
 }
 
-/** How many of `job`'s cells are red. */
+/** Whether a cell ran and broke an invariant. A cell that could not run (it has an `error`) is not red. */
+export function isRedCell(row: Pick<MatrixRow, "ok" | "error">): boolean {
+  return !row.ok && row.error === undefined;
+}
+
+/** Whether a cell could not run: its row carries the `error` that stopped it. */
+export function couldNotRun(row: Pick<MatrixRow, "error">): boolean {
+  return row.error !== undefined;
+}
+
+/** How many of `job`'s cells are red: they ran and broke an invariant. */
 export function redCount(rows: readonly MatrixRow[], job: string): number {
-  return rows.filter((row) => row.job === job && !row.ok).length;
+  return rows.filter((row) => row.job === job && isRedCell(row)).length;
+}
+
+/** How many of `job`'s cells could not run. */
+export function couldNotRunCount(rows: readonly MatrixRow[], job: string): number {
+  return rows.filter((row) => row.job === job && couldNotRun(row)).length;
 }
 
 /** Why the Surgeon has nobody to operate on: no operable job is red, and which red jobs it may not touch. */
@@ -90,7 +108,10 @@ export function noPatientReason(rows: readonly MatrixRow[], jobs: readonly CrewJ
   return ["no operable job has a red cell", ...untouchable].join("; ");
 }
 
-/** The operable job with the most red cells; a tie goes to the job registered first. */
+/**
+ * The operable job with the most red cells; a tie goes to the job registered
+ * first. A job whose only non-green cells could not run is never chosen.
+ */
 export function choosePatient(rows: readonly MatrixRow[], jobs: readonly CrewJob[] = CREW_JOBS): PatientChoice {
   let chosen: { job: CrewJob; red: number } | undefined;
   for (const job of jobs.filter((candidate) => candidate.operable)) {
@@ -104,8 +125,17 @@ export function choosePatient(rows: readonly MatrixRow[], jobs: readonly CrewJob
     : { status: "chosen", job: chosen.job, red: chosen.red };
 }
 
-/** Why the Surgeon did or did not operate on a job with `red` red cells; `job` is undefined for a job the registry does not know. */
-export function triageReason(job: CrewJob | undefined, red: number, chosen: boolean): string {
+/** Why an operable job with no red cell was left alone: it is green, or none of its cells that ran is red. */
+function notRedReason(notRun: number): string {
+  return notRun === 0 ? "it is green" : `none of its cells that ran is red; ${notRun} could not run`;
+}
+
+/**
+ * Why the Surgeon did or did not operate on a job with `red` red cells and
+ * `notRun` cells that could not run; `job` is undefined for a job the
+ * registry does not know.
+ */
+export function triageReason(job: CrewJob | undefined, red: number, chosen: boolean, notRun = 0): string {
   if (job === undefined) {
     return "it is not in the crew's job registry";
   }
@@ -115,7 +145,7 @@ export function triageReason(job: CrewJob | undefined, red: number, chosen: bool
   if (!job.operable) {
     return job.note;
   }
-  return red === 0 ? "it is green" : "another operable job had more red cells";
+  return red === 0 ? notRedReason(notRun) : "another operable job had more red cells";
 }
 
 /**
@@ -129,7 +159,8 @@ export function surgeonTriage(rows: readonly MatrixRow[], jobs: readonly CrewJob
   return [...new Set(rows.map((row) => row.job))].map((name) => {
     const red = redCount(rows, name);
     const job = jobs.find((candidate) => candidate.id === name);
-    return { job: name, red, operated: name === chosen, reason: triageReason(job, red, name === chosen) };
+    const reason = triageReason(job, red, name === chosen, couldNotRunCount(rows, name));
+    return { job: name, red, operated: name === chosen, reason };
   });
 }
 
