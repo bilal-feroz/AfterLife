@@ -167,7 +167,7 @@ Settings: `TIRION_BIN` (default `tirion`; a `.ts` path runs through Node), `TIRI
 
 Where Tirion's shell tool hangs (as it does on some Windows machines), turn it off with `TIRION_EXTRA_ARGS='["--deny-tool","shell"]'`. The task file then tells Tirion that it cannot run commands, and that the Gatekeeper runs `npm test` and the crash matrix after the surgery. A value that is not a JSON array of non-empty strings stops the Surgeon with an error before it does anything.
 
-**Manual check against the real Tirion (not done yet; a person runs it):** on a throwaway base branch with `gh` signed in, run
+**Against the real Tirion.** The [live night shift](runs/2026-12-20-live-shift) ran the Surgeon with the real Tirion: session `sess_4601c1b54b8e8b46` fixed `naive-omega`, and the Surgeon pushed `night/2026-12-20/naive-omega` and opened [pull request #20](https://github.com/bilal-feroz/AfterLife/pull/20). To run one surgery on its own, on a throwaway base branch with `gh` signed in, run
 
 ```sh
 node --input-type=module -e "import { readFileSync } from 'node:fs'; import { operate } from './crew/surgeon/operate.ts'; const job = JSON.parse(readFileSync('crew/surgeon/fixtures/legacy-job.json', 'utf8')); console.log(await operate({ night: '2026-12-18', job, repo: '.' }));"
