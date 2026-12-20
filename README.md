@@ -20,6 +20,11 @@ Built for the [WeMakeDevs Night Shift hackathon](https://www.wemakedevs.org/hack
 
 ## What it shows so far
 
+**A live night, unattended.** On the night of 19 December 2026 the crew ran live and alone for **6 hours 26 minutes**, from 23:49 to 06:15 IST. [The run](runs/2026-12-20-live-shift) keeps its logs byte for byte, with checksums, and its [Morning Report](runs/2026-12-20-live-shift/morning/2026-12-20.md).
+- 15 outages killed legacy workers mid-order. 14 of them left an order stuck, and the crew's sweeps, every 30 minutes, brought 13 back.
+- At 06:04 the Chaos Lab found `naive-omega` red at 2 crash points. Tirion fixed it in 4 minutes for $1.57, and the Surgeon opened [pull request #20](https://github.com/bilal-feroz/AfterLife/pull/20). CI and the SonarQube Cloud quality gate passed in round 1, and the Gatekeeper left the merge to a person.
+- What did not go well is written down too. The report's "What went wrong" lists two crash cells that could not run and two workers on one order at 04:30. One order, stuck at 05:44, was too young for the night's sweep, and the run was stopped before the next one, so it is still stuck.
+
 **The crash matrix.** Each job is killed with a real `SIGKILL` at each of 7 crash points, restarted the way its team would restart it, and checked against [seven business invariants](docs/ARCHITECTURE.md#invariants) (`node chaos/matrix-cli.ts`, about 90 seconds):
 
 | Job | Red crash points | Duplicate charges | Duplicate shipments |
