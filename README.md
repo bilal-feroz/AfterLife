@@ -210,6 +210,12 @@ An optional Omega agent pass (`crew/clerk/voice.ts`) rewrites the Markdown and t
 - **Omega** (Future AGI) runs the crew: workflows with checkpoints, durable-task sagas, work queues, scheduling and the CLI-subagent supervisor that runs Tirion.
 - **Claude Code** (Anthropic) was used alongside them, as planner and reviewer. It researched the hackathon and the sponsor tools, and wrote the specs in `docs/tasks`, `docs/ARCHITECTURE.md`, `docs/omega-notes.md`, this README, the CI workflow and `scripts/tirion-task.ps1`. It also read every diff Tirion produced, ran the type check, the tests and live probes, and wrote the review notes in `docs/build-log/*.review-*.md` that went back to Tirion's session.
 
+For the videos only (none of these touched the project's code):
+- **Kokoro** (open-weight text-to-speech) reads the narration in the project's videos.
+- **faster-whisper** (speech recognition) checked that each narration says what its script says.
+- **ChatGPT** image generation (OpenAI) drew the illustrations in the explainer-style cut of the Morning Report video.
+- **Claude Code** wrote the narration and cut the videos. The demo video uses only real material: Tirion's own session exports, this repo's logs and public pages, and a run of `pull-the-plug.ts` recorded on 20 Dec 2026.
+
 A note on how the build ran: on the Windows machine this was built on, every shell command Tirion started hung, because its sandbox spawner left the child process suspended. So every build session ran with `--deny-tool shell`. Tirion wrote the code and tests, and the reviewer ran them and sent failures back to the same session.
 
 ## License
