@@ -2,8 +2,10 @@
 
 **A night crew that resurrects crashed background jobs on evidence, not hope.**
 
-> 03:12 AM. The order worker dies. The customer was charged, the order is stuck in `PROCESSING`, and the job log says `SUCCESS`.
+> 00:45 IST, on the live night shift. An outage kills the order worker just after it charged the customer's card, and order `ord_1_000225` is stuck in `PROCESSING`.
 > Restart it and you charge them twice. Leave it and you lose the order.
+>
+> (Two real lines from [that night's log](runs/2026-12-20-live-shift/night-shift.log). The crew brought the order back at 01:19.)
 
 AFTERLIFE is a team of AI agents that takes the night shift for the most dreaded on-call chore there is: cleaning up after background jobs that died halfway through. Every night it
 
