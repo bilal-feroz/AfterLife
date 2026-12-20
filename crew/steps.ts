@@ -35,7 +35,16 @@ import { requireNight, writeManifest, type Manifest } from "./coroner/manifest.t
 import { CORONER_CLASSES, dollars } from "./coroner/rules.ts";
 import { stuckAfterMs, sweep } from "./coroner/sweep.ts";
 import { gate, type GateResult, type RunMatrix } from "./gatekeeper/gate.ts";
-import { branchCrashJob, choosePatient, crewJobNamed, redCount, surgeonJob, surgeonTriage, type CrewJob } from "./jobs.ts";
+import {
+  branchCrashJob,
+  choosePatient,
+  couldNotRunCount,
+  crewJobNamed,
+  redCount,
+  surgeonJob,
+  surgeonTriage,
+  type CrewJob,
+} from "./jobs.ts";
 import { gateRecordsDir, handsFor, handsRepo, modeOf, type Hands, type NightMode } from "./keyless.ts";
 import { nightStateDir, type NightPorts, type StepOutput } from "./night.ts";
 import { drain, drainConfigFromEnv } from "./resurrector/drain.ts";
@@ -159,7 +168,12 @@ export function sweepSummary(manifest: Pick<Manifest, "entries" | "counts">): st
   return `swept the shop: ${plural(manifest.entries.length, "order")} in the Recovery Manifest (${counts})`;
 }
 
-/** Sweep the shop and write the Recovery Manifest to `morning/`. Only reads the shop and the services. */
+/**
+ * Sweep the shop and write the Recovery Manifest to `morning/`. Only reads the
+ * shop and the services. The output carries `stuckAfterMs`, the Coroner's
+ * threshold, so the sweep's log line tells the Night Clerk when an order
+ * counts as stuck.
+ */
 export async function sweepStep(config: NightConfig, night: string): Promise<StepOutput> {
   ensureParentDir(config.shopDb);
   const db = openShopDb(config.shopDb);
@@ -179,6 +193,7 @@ export async function sweepStep(config: NightConfig, night: string): Promise<Ste
       markdown: paths.markdown,
       entries: manifest.entries.length,
       counts: { ...manifest.counts },
+      stuckAfterMs: config.stuckAfterMs,
     };
   } finally {
     db.close();
@@ -246,17 +261,30 @@ export async function resurrectStep(config: NightConfig, night: string, manifest
 // ---------------------------------------------------------------------------
 // Chaos Lab: probe
 
-/** Red cells per job, jobs in the order the matrix names them. */
-export function redByJob(rows: readonly MatrixRow[]): Record<string, number> {
-  const jobs = [...new Set(rows.map((row) => row.job))];
-  return Object.fromEntries(jobs.map((job) => [job, redCount(rows, job)]));
+function jobsOf(rows: readonly MatrixRow[]): string[] {
+  return [...new Set(rows.map((row) => row.job))];
 }
 
-/** The Chaos Lab's log line: how many cells, and where each job is red. */
+/** Red cells per job (cells that ran and broke an invariant), jobs in the order the matrix names them. */
+export function redByJob(rows: readonly MatrixRow[]): Record<string, number> {
+  return Object.fromEntries(jobsOf(rows).map((job) => [job, redCount(rows, job)]));
+}
+
+/** Cells per job that could not run, jobs in the order the matrix names them. */
+export function couldNotRunByJob(rows: readonly MatrixRow[]): Record<string, number> {
+  return Object.fromEntries(jobsOf(rows).map((job) => [job, couldNotRunCount(rows, job)]));
+}
+
+/** One job in the Chaos Lab's line: `legacy red at 6 crash points and 1 could not run`, `afterlife-omega green`. */
+function probeJobText(job: string, red: number, notRun: number): string {
+  const verdict = red === 0 ? `${job} green` : `${job} red at ${plural(red, "crash point")}`;
+  return notRun === 0 ? verdict : `${verdict} and ${notRun} could not run`;
+}
+
+/** The Chaos Lab's log line: how many cells, where each job is red, and how many of its cells could not run. */
 export function probeSummary(rows: readonly MatrixRow[]): string {
-  const jobs = Object.entries(redByJob(rows)).map(([job, red]) =>
-    red === 0 ? `${job} green` : `${job} red at ${plural(red, "crash point")}`,
-  );
+  const notRun = couldNotRunByJob(rows);
+  const jobs = Object.entries(redByJob(rows)).map(([job, red]) => probeJobText(job, red, notRun[job] ?? 0));
   return `ran ${plural(rows.length, "crash cell")}${jobs.length === 0 ? "" : `: ${jobs.join(", ")}`}`;
 }
 
@@ -301,7 +329,14 @@ export async function probeStep(config: NightConfig, night: string): Promise<Ste
     await mkdir(config.morningDir, { recursive: true });
     await writeJsonAtomic(path, rows);
   }
-  return { summary: probeSummary(rows), matrix: path, cells: rows.length, reused, red: redByJob(rows) };
+  return {
+    summary: probeSummary(rows),
+    matrix: path,
+    cells: rows.length,
+    reused,
+    red: redByJob(rows),
+    couldNotRun: couldNotRunByJob(rows),
+  };
 }
 
 // ---------------------------------------------------------------------------
