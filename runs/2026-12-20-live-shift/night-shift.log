@@ -1,0 +1,142 @@
+23:49:26  night-shift  the night shift starts, live: the services, the traffic, the outage generator and the crew; each one's output goes to runs/<name>.log
+23:49:26  night-shift  waiting for the services to answer before starting the others
+23:49:32  chaos  the payment service is up, search lag 2 s (startup)
+23:49:32  scheduler  the night of 2026-12-19 is skipped: its window had begun before the shift started (NIGHT_CATCH_UP=off); the next night runs at 06:04 IST
+23:49:32  coroner  sweep-and-resurrect cycle: started
+23:49:32  coroner  swept the shop: no order is stuck
+23:49:32  resurrector  resurrected 0 orders; skipped 0, failed 0, dead-lettered 0; $0.00 of duplicate charges avoided
+00:12:27  chaos  outage: a legacy worker takes order ord_1_000093, to be SIGKILLed at before-done (plan 795dbf4c54f2); then the payment service goes down for 10 min
+00:12:27  chaos  the outage missed: the legacy worker on order ord_1_000093 exited (exit code 0) before the kill at before-done (plan 795dbf4c54f2): the worker found the order DONE, not PENDING, and left it alone
+00:12:27  chaos  the outage missed: order ord_1_000093 finished (DONE) before the kill at before-done (plan 795dbf4c54f2): the worker found the order DONE, not PENDING, and left it alone
+00:12:42  chaos  another legacy worker took order ord_1_000093 first; the outage tries order ord_1_000094 instead, attempt 2, to be SIGKILLed at before-done (plan 795dbf4c54f2)
+00:12:42  chaos  the outage missed: the legacy worker on order ord_1_000094 exited (exit code 0) before the kill at before-done (plan 795dbf4c54f2): the worker found the order DONE, not PENDING, and left it alone
+00:12:42  chaos  the outage missed: order ord_1_000094 finished (DONE) before the kill at before-done (plan 795dbf4c54f2): the worker found the order DONE, not PENDING, and left it alone
+00:12:57  chaos  another legacy worker took order ord_1_000094 first; the outage tries order ord_1_000095 instead, attempt 3, to be SIGKILLed at before-done (plan 795dbf4c54f2)
+00:12:57  chaos  SIGKILLed legacy worker 32872 at before-done, mid-job on order ord_1_000095 (plan 795dbf4c54f2)
+00:13:02  chaos  order ord_1_000095 is stuck in PROCESSING after the kill at before-done (plan 795dbf4c54f2)
+00:13:02  chaos  the payment service is down for 10 min (plan 795dbf4c54f2)
+00:19:33  coroner  sweep-and-resurrect cycle: started
+00:19:33  coroner  swept the shop: no order is stuck
+00:19:33  resurrector  resurrected 0 orders; skipped 0, failed 0, dead-lettered 0; $0.00 of duplicate charges avoided
+00:23:02  chaos  the payment service is back: up, search lag 2 s (plan 795dbf4c54f2)
+00:45:27  chaos  outage: a legacy worker takes order ord_1_000225, to be SIGKILLed at after-charge (plan e4ecd13944d8)
+00:45:28  chaos  SIGKILLed legacy worker 14184 at after-charge, mid-job on order ord_1_000225 (plan e4ecd13944d8)
+00:45:33  chaos  order ord_1_000225 is stuck in PROCESSING after the kill at after-charge (plan e4ecd13944d8)
+00:49:33  coroner  sweep-and-resurrect cycle: started
+00:49:34  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+00:49:34  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $12.99 of duplicate charges avoided
+01:06:12  chaos  outage: a legacy worker takes order ord_1_000308, to be SIGKILLed at after-shipment-before-ack (plan d10ad08cc62a); then the payment service goes down for 10 min
+01:06:12  chaos  SIGKILLed legacy worker 29364 at after-shipment-before-ack, mid-job on order ord_1_000308 (plan d10ad08cc62a)
+01:06:18  chaos  order ord_1_000308 is stuck in PROCESSING after the kill at after-shipment-before-ack (plan d10ad08cc62a)
+01:06:18  chaos  the payment service is down for 10 min (plan d10ad08cc62a)
+01:16:18  chaos  the payment service is back: up, search lag 2 s (plan d10ad08cc62a)
+01:19:34  coroner  sweep-and-resurrect cycle: started
+01:19:34  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+01:19:34  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $12.99 of duplicate charges avoided
+01:41:12  chaos  outage: a legacy worker takes order ord_1_000448, to be SIGKILLed at before-done (plan c3a206d82bd3)
+01:41:12  chaos  SIGKILLed legacy worker 13148 at before-done, mid-job on order ord_1_000448 (plan c3a206d82bd3)
+01:41:17  chaos  order ord_1_000448 is stuck in PROCESSING after the kill at before-done (plan c3a206d82bd3)
+01:49:34  coroner  sweep-and-resurrect cycle: started
+01:49:35  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+01:49:35  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $25.98 of duplicate charges avoided
+02:00:57  chaos  outage: a legacy worker takes order ord_1_000527, to be SIGKILLed at after-email (plan 560f2259733e)
+02:00:57  chaos  the outage missed: the legacy worker on order ord_1_000527 exited (exit code 0) before the kill at after-email (plan 560f2259733e): the worker found the order DONE, not PENDING, and left it alone
+02:00:57  chaos  the outage missed: order ord_1_000527 finished (DONE) before the kill at after-email (plan 560f2259733e): the worker found the order DONE, not PENDING, and left it alone
+02:01:12  chaos  another legacy worker took order ord_1_000527 first; the outage tries order ord_1_000528 instead, attempt 2, to be SIGKILLed at after-email (plan 560f2259733e)
+02:01:12  chaos  SIGKILLed legacy worker 20368 at after-email, mid-job on order ord_1_000528 (plan 560f2259733e)
+02:01:17  chaos  order ord_1_000528 is stuck in PROCESSING after the kill at after-email (plan 560f2259733e)
+02:19:35  coroner  sweep-and-resurrect cycle: started
+02:19:35  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+02:19:35  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $269.97 of duplicate charges avoided
+02:19:57  chaos  outage: a legacy worker takes order ord_1_000603, to be SIGKILLed at before-done (plan 11d0c2b5a0d9)
+02:19:57  chaos  the outage missed: the legacy worker on order ord_1_000603 exited (exit code 0) before the kill at before-done (plan 11d0c2b5a0d9): the worker found the order DONE, not PENDING, and left it alone
+02:19:57  chaos  the outage missed: order ord_1_000603 finished (DONE) before the kill at before-done (plan 11d0c2b5a0d9): the worker found the order DONE, not PENDING, and left it alone
+02:20:12  chaos  another legacy worker took order ord_1_000603 first; the outage tries order ord_1_000604 instead, attempt 2, to be SIGKILLed at before-done (plan 11d0c2b5a0d9)
+02:20:12  chaos  SIGKILLed legacy worker 15756 at before-done, mid-job on order ord_1_000604 (plan 11d0c2b5a0d9)
+02:20:17  chaos  order ord_1_000604 is stuck in PROCESSING after the kill at before-done (plan 11d0c2b5a0d9)
+02:41:42  chaos  outage: a legacy worker takes order ord_1_000690, to be SIGKILLed at after-charge-before-ack (plan 3a01203f8079); then the payment service goes down for 10 min
+02:41:42  chaos  SIGKILLed legacy worker 19216 at after-charge-before-ack, mid-job on order ord_1_000690 (plan 3a01203f8079)
+02:41:47  chaos  order ord_1_000690 is stuck in PROCESSING after the kill at after-charge-before-ack (plan 3a01203f8079)
+02:41:47  chaos  the payment service is down for 10 min (plan 3a01203f8079)
+02:49:35  coroner  sweep-and-resurrect cycle: started
+02:49:36  coroner  swept the shop: 1 order in the Recovery Manifest (QUARANTINE 1)
+02:49:36  resurrector  resurrected 0 orders; skipped 1, failed 0, dead-lettered 0; $0.00 of duplicate charges avoided
+02:51:47  chaos  the payment service is back: up, search lag 2 s (plan 3a01203f8079)
+03:10:27  chaos  outage: a legacy worker takes order ord_1_000805, to be SIGKILLed at after-charge (plan 54717c48bd33)
+03:10:27  chaos  SIGKILLed legacy worker 18556 at after-charge, mid-job on order ord_1_000805 (plan 54717c48bd33)
+03:10:32  chaos  order ord_1_000805 is stuck in PROCESSING after the kill at after-charge (plan 54717c48bd33)
+03:19:36  coroner  sweep-and-resurrect cycle: started
+03:19:37  coroner  swept the shop: 3 orders in the Recovery Manifest (RESUME 3)
+03:19:37  resurrector  resurrected 3 orders (RESUME 3); skipped 0, failed 0, dead-lettered 0; $325.92 of duplicate charges avoided
+03:31:42  chaos  outage: a legacy worker takes order ord_1_000890, to be SIGKILLed at after-charge (plan a63b40cce02b)
+03:31:42  chaos  the outage missed: the legacy worker on order ord_1_000890 exited (exit code 0) before the kill at after-charge (plan a63b40cce02b): the worker found the order DONE, not PENDING, and left it alone
+03:31:42  chaos  the outage missed: order ord_1_000890 finished (DONE) before the kill at after-charge (plan a63b40cce02b): the worker found the order DONE, not PENDING, and left it alone
+03:31:57  chaos  another legacy worker took order ord_1_000890 first; the outage tries order ord_1_000891 instead, attempt 2, to be SIGKILLed at after-charge (plan a63b40cce02b)
+03:31:57  chaos  SIGKILLed legacy worker 34052 at after-charge, mid-job on order ord_1_000891 (plan a63b40cce02b)
+03:32:02  chaos  order ord_1_000891 is stuck in PROCESSING after the kill at after-charge (plan a63b40cce02b)
+03:49:37  coroner  sweep-and-resurrect cycle: started
+03:49:37  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+03:49:37  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $99.98 of duplicate charges avoided
+03:53:42  chaos  outage: a legacy worker takes order ord_1_000978, to be SIGKILLed at after-reserve (plan 18f08708dd3d)
+03:53:42  chaos  SIGKILLed legacy worker 30052 at after-reserve, mid-job on order ord_1_000978 (plan 18f08708dd3d)
+03:53:47  chaos  order ord_1_000978 is stuck in PROCESSING after the kill at after-reserve (plan 18f08708dd3d)
+04:11:57  chaos  outage: a legacy worker takes order ord_1_001051, to be SIGKILLed at after-email (plan ea10ae242a42)
+04:11:57  chaos  SIGKILLed legacy worker 32104 at after-email, mid-job on order ord_1_001051 (plan ea10ae242a42)
+04:12:02  chaos  order ord_1_001051 is stuck in PROCESSING after the kill at after-email (plan ea10ae242a42)
+04:19:38  coroner  sweep-and-resurrect cycle: started
+04:19:38  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+04:19:38  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $99.98 of duplicate charges avoided
+04:30:42  chaos  outage: a legacy worker takes order ord_1_001126, to be SIGKILLed at after-charge (plan 94d284181873)
+04:30:42  chaos  the outage missed: the legacy worker on order ord_1_001126 exited (exit code 0) before the kill at after-charge (plan 94d284181873): the worker found the order DONE, not PENDING, and left it alone
+04:30:42  chaos  the outage missed: order ord_1_001126 finished (DONE) before the kill at after-charge (plan 94d284181873): the worker found the order DONE, not PENDING, and left it alone
+04:30:57  chaos  another legacy worker took order ord_1_001126 first; the outage tries order ord_1_001127 instead, attempt 2, to be SIGKILLed at after-charge (plan 94d284181873)
+04:30:57  chaos  SIGKILLed legacy worker 44264 at after-charge, mid-job on order ord_1_001127 (plan 94d284181873)
+04:30:57  chaos  order ord_1_001127 was picked by two legacy workers at once; the other one ended it DONE (plan 94d284181873)
+04:49:38  coroner  sweep-and-resurrect cycle: started
+04:49:39  coroner  swept the shop: 2 orders in the Recovery Manifest (RESUME 1, SAFE_EXECUTE 1)
+04:49:39  resurrector  resurrected 2 orders (SAFE_EXECUTE 1, RESUME 1); skipped 0, failed 0, dead-lettered 0; $269.97 of duplicate charges avoided
+04:55:57  chaos  outage: a legacy worker takes order ord_1_001227, to be SIGKILLed at after-charge-before-ack (plan 2504ab168c18); then payment search falls 20 min behind for 10 min
+04:55:57  chaos  SIGKILLed legacy worker 19468 at after-charge-before-ack, mid-job on order ord_1_001227 (plan 2504ab168c18)
+04:56:02  chaos  order ord_1_001227 is stuck in PROCESSING after the kill at after-charge-before-ack (plan 2504ab168c18)
+04:56:02  chaos  payment search lags 20 min behind for 10 min (plan 2504ab168c18)
+05:06:02  chaos  the payment service is back: up, search lag 2 s (plan 2504ab168c18)
+05:19:39  coroner  sweep-and-resurrect cycle: started
+05:19:39  coroner  swept the shop: no order is stuck
+05:19:39  resurrector  resurrected 0 orders; skipped 0, failed 0, dead-lettered 0; $0.00 of duplicate charges avoided
+05:24:57  chaos  outage: a legacy worker takes order ord_1_001343, to be SIGKILLed at after-email (plan 29014a8f8819)
+05:24:57  chaos  the outage missed: the legacy worker on order ord_1_001343 exited (exit code 0) before the kill at after-email (plan 29014a8f8819): the worker found the order DONE, not PENDING, and left it alone
+05:24:57  chaos  the outage missed: order ord_1_001343 finished (DONE) before the kill at after-email (plan 29014a8f8819): the worker found the order DONE, not PENDING, and left it alone
+05:25:12  chaos  another legacy worker took order ord_1_001343 first; the outage tries order ord_1_001344 instead, attempt 2, to be SIGKILLed at after-email (plan 29014a8f8819)
+05:25:12  chaos  the outage missed: the legacy worker on order ord_1_001344 exited (exit code 0) before the kill at after-email (plan 29014a8f8819): the worker found the order DONE, not PENDING, and left it alone
+05:25:12  chaos  the outage missed: order ord_1_001344 finished (DONE) before the kill at after-email (plan 29014a8f8819): the worker found the order DONE, not PENDING, and left it alone
+05:25:27  chaos  another legacy worker took order ord_1_001344 first; the outage tries order ord_1_001345 instead, attempt 3, to be SIGKILLed at after-email (plan 29014a8f8819)
+05:25:27  chaos  SIGKILLed legacy worker 28364 at after-email, mid-job on order ord_1_001345 (plan 29014a8f8819)
+05:25:32  chaos  order ord_1_001345 is stuck in PROCESSING after the kill at after-email (plan 29014a8f8819)
+05:43:57  chaos  outage: a legacy worker takes order ord_1_001419, to be SIGKILLed at after-email (plan 01e6a0fc7383); then payment search falls 20 min behind for 10 min
+05:43:57  chaos  the outage missed: the legacy worker on order ord_1_001419 exited (exit code 0) before the kill at after-email (plan 01e6a0fc7383): the worker found the order DONE, not PENDING, and left it alone
+05:43:57  chaos  the outage missed: order ord_1_001419 finished (DONE) before the kill at after-email (plan 01e6a0fc7383): the worker found the order DONE, not PENDING, and left it alone
+05:44:12  chaos  another legacy worker took order ord_1_001419 first; the outage tries order ord_1_001420 instead, attempt 2, to be SIGKILLed at after-email (plan 01e6a0fc7383)
+05:44:12  chaos  SIGKILLed legacy worker 17820 at after-email, mid-job on order ord_1_001420 (plan 01e6a0fc7383)
+05:44:17  chaos  order ord_1_001420 is stuck in PROCESSING after the kill at after-email (plan 01e6a0fc7383)
+05:44:17  chaos  payment search lags 20 min behind for 10 min (plan 01e6a0fc7383)
+05:49:39  coroner  sweep-and-resurrect cycle: started
+05:49:40  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+05:49:40  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $269.97 of duplicate charges avoided
+05:54:17  chaos  the payment service is back: up, search lag 2 s (plan 01e6a0fc7383)
+06:04:40  night-shift  the night shift begins, live: 6 steps
+06:04:40  coroner  step 1 of 6, sweep: started
+06:04:40  coroner  swept the shop: 1 order in the Recovery Manifest (RESUME 1)
+06:04:40  resurrector  step 2 of 6, resurrect: started
+06:04:40  resurrector  resurrected 1 order (RESUME 1); skipped 0, failed 0, dead-lettered 0; $149.97 of duplicate charges avoided
+06:04:40  chaos-lab  step 3 of 6, probe: started
+06:06:02  chaos-lab  ran 21 crash cells: legacy red at 7 crash points, naive-omega red at 2 crash points, afterlife-omega red at 1 crash point
+06:06:02  surgeon  step 4 of 6, operate: started
+06:10:25  surgeon  handed naive-omega (red at 2 crash points) to Tirion, who ended completed; opened pull request #20 from night/2026-12-20/naive-omega
+06:10:25  gatekeeper  step 5 of 6, gate: started
+06:12:22  gatekeeper  pull request #20 ready-for-human in round 1: CI passed (test, SonarCloud Code Analysis), quality gate OK, crash matrix green, no blocking new issues; AFTERLIFE_MERGE=human leaves the merge to a person (label ready-for-human)
+06:12:22  night-clerk  step 6 of 6, report: started
+06:12:22  night-clerk  wrote the Morning Report to morning\2026-12-20.md
+06:12:23  night-shift  the night shift is done: all 6 steps finished
+06:13:12  chaos  outage: a legacy worker takes order ord_1_001536, to be SIGKILLed at after-shipment-before-ack (plan d2df04a822b9)
+06:13:12  chaos  SIGKILLed legacy worker 31500 at after-shipment-before-ack, mid-job on order ord_1_001536 (plan d2df04a822b9)
+06:13:17  chaos  order ord_1_001536 is stuck in PROCESSING after the kill at after-shipment-before-ack (plan d2df04a822b9)

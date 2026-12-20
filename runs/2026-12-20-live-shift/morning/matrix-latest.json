@@ -1,0 +1,976 @@
+{
+  "generatedAt": "2026-12-18T18:47:22.497Z",
+  "jobs": [
+    "legacy",
+    "naive-omega",
+    "afterlife-omega"
+  ],
+  "points": [
+    "after-reserve",
+    "after-charge-before-ack",
+    "after-charge",
+    "after-shipment-before-ack",
+    "after-shipment",
+    "after-email",
+    "before-done"
+  ],
+  "rows": [
+    {
+      "job": "legacy",
+      "point": "after-reserve",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_T73nJ4UmzIEq"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_BNHEyw5cEi05"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 2 live reservations"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": false,
+          "detail": "SKU-LAMP: 996 available + 4 reserved, 1000 at the start; the order holds 4 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "naive-omega",
+      "point": "after-reserve",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_peqDfnuOV5iu"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_zC5EyQtIOz71"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 994 available + 6 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "afterlife-omega",
+      "point": "after-reserve",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_HGPYd1YY9ziu"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_UXIyqm4W7vcX"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 992 available + 8 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "legacy",
+      "point": "after-charge-before-ack",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": false,
+          "detail": "2 live charges: ch_y1VImmPS8XZ0, ch_wVRA27t4U0aj"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_7GMiYXWlXiop"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "2 live charges and 2 live reservations"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 2 live charges"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": false,
+          "detail": "SKU-LAMP: 988 available + 12 reserved, 1000 at the start; the order holds 4 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "naive-omega",
+      "point": "after-charge-before-ack",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": false,
+          "detail": "2 live charges: ch_5WDzYEwYDpGE, ch_zP8flbHS2zja"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_JIwpg65nqNIc"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "2 live charges and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 2 live charges"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 986 available + 14 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "afterlife-omega",
+      "point": "after-charge-before-ack",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_xRrxHyh3B3Yz"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_Vn9wgVJqvRrK"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 984 available + 16 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "legacy",
+      "point": "after-charge",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": false,
+          "detail": "2 live charges: ch_uj2VMcBF35mk, ch_wVrLh280rQi3"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_1fy14F9x6ub7"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "2 live charges and 2 live reservations"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 2 live charges"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": false,
+          "detail": "SKU-LAMP: 980 available + 20 reserved, 1000 at the start; the order holds 4 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "naive-omega",
+      "point": "after-charge",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_0rtvpr0gO4Bc"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_cBJ3VvnUZxDs"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 978 available + 22 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "afterlife-omega",
+      "point": "after-charge",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_rP0MYCNAFr7C"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_xoELA1WaNuOo"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 976 available + 24 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "legacy",
+      "point": "after-shipment-before-ack",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": false,
+          "detail": "2 live charges: ch_JydooWFVQwTq, ch_pMWQLyAbvKV9"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_c0pH0v6Pgxdp, shp_gMfS8CT6nDaT"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "2 live charges and 2 live reservations"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "2 live shipments and 2 live charges"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 2 live shipments"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": false,
+          "detail": "SKU-LAMP: 972 available + 28 reserved, 1000 at the start; the order holds 4 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
+    },
+    {
+      "job": "naive-omega",
+      "point": "after-shipment-before-ack",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_lCd1gwseqllt"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_yOu06eUwKdZo, shp_iLnzBW8sRtMK"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "2 live shipments and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 2 live shipments"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 970 available + 30 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 1
+    },
+    {
+      "job": "afterlife-omega",
+      "point": "after-shipment-before-ack",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_zh02OpCibXpk"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_A80CuJzwLBdn"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 968 available + 32 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "legacy",
+      "point": "after-shipment",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": false,
+          "detail": "2 live charges: ch_J7v6YpNPWoOp, ch_K2WnlsAeZTGf"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_akjw30GHOn1u, shp_A7ovvxIoZfSE"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "2 live charges and 2 live reservations"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "2 live shipments and 2 live charges"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 2 live shipments"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": false,
+          "detail": "SKU-LAMP: 964 available + 36 reserved, 1000 at the start; the order holds 4 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
+    },
+    {
+      "job": "naive-omega",
+      "point": "after-shipment",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_Gogged6eORYA"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_jJ7tXqjh4wBC"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 962 available + 38 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "afterlife-omega",
+      "point": "after-shipment",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_LRJlCmkD0quE"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_15kEG6l09mSd"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 960 available + 40 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "legacy",
+      "point": "after-email",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": false,
+          "detail": "2 live charges: ch_jQWYrPRGP8dP, ch_MIMIOtL3BhDE"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_nv7vPgyougGU, shp_rg84o7Y3mAVV"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "2 live charges and 2 live reservations"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "2 live shipments and 2 live charges"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "2 emails and 2 live shipments"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": false,
+          "detail": "SKU-LAMP: 956 available + 44 reserved, 1000 at the start; the order holds 4 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
+    },
+    {
+      "job": "naive-omega",
+      "point": "after-email",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_E6B9DYJWiJ5I"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_Da3EYqqAuzwN"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 954 available + 46 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "afterlife-omega",
+      "point": "after-email",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_hS5iRsdFr1Mj"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_oscqDuWIu1gO"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 952 available + 48 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "legacy",
+      "point": "before-done",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": false,
+          "detail": "2 live charges: ch_4FmhD4efe16S, ch_XFSeZbCqnBGl"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": false,
+          "detail": "2 live shipments: shp_Ua9tMflKoGWH, shp_RooNWOVnNDs0"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "2 live charges and 2 live reservations"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "2 live shipments and 2 live charges"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "2 emails and 2 live shipments"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": false,
+          "detail": "SKU-LAMP: 948 available + 52 reserved, 1000 at the start; the order holds 4 and needs 2"
+        }
+      ],
+      "ok": false,
+      "killed": true,
+      "duplicateChargeCents": 9998,
+      "duplicateShipments": 1
+    },
+    {
+      "job": "naive-omega",
+      "point": "before-done",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_iYjhfIORSwR9"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_Y7A1tMkA1QZS"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 946 available + 54 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    },
+    {
+      "job": "afterlife-omega",
+      "point": "before-done",
+      "invariants": [
+        {
+          "name": "charge-at-most-once",
+          "ok": true,
+          "detail": "1 live charge: ch_WWlrUfOfSC8r"
+        },
+        {
+          "name": "ship-at-most-once",
+          "ok": true,
+          "detail": "1 live shipment: shp_jT8SW0eQRTD7"
+        },
+        {
+          "name": "paid-implies-reserved",
+          "ok": true,
+          "detail": "1 live charge and 1 live reservation"
+        },
+        {
+          "name": "shipped-implies-paid",
+          "ok": true,
+          "detail": "1 live shipment and 1 live charge"
+        },
+        {
+          "name": "email-implies-shipped",
+          "ok": true,
+          "detail": "1 email and 1 live shipment"
+        },
+        {
+          "name": "no-lost-orders",
+          "ok": true,
+          "detail": "ended DONE"
+        },
+        {
+          "name": "stock-conserved",
+          "ok": true,
+          "detail": "SKU-LAMP: 944 available + 56 reserved, 1000 at the start; the order holds 2 and needs 2"
+        }
+      ],
+      "ok": true,
+      "killed": true,
+      "duplicateChargeCents": 0,
+      "duplicateShipments": 0
+    }
+  ],
+  "duplicateChargeCents": {
+    "legacy": 59988,
+    "naive-omega": 9998,
+    "afterlife-omega": 0
+  },
+  "totalDuplicateChargeCents": 69986,
+  "duplicateShipments": {
+    "legacy": 4,
+    "naive-omega": 1,
+    "afterlife-omega": 0
+  },
+  "totalDuplicateShipments": 5
+}
