@@ -28,3 +28,47 @@ jobs:
           name: coverage
           path: coverage/
           if-no-files-found: ignore
+
+  # The pull-the-plug drill, exactly as the README tells a judge to run it, on the three systems a judge might use.
+  # It kills the crew mid-night with SIGKILL (taskkill /T /F on Windows) and exits 0 only if the night resumes from
+  # its last checkpoint, no finished step runs twice and every invariant holds on the resurrected orders.
+  drill:
+    name: pull the plug (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.x"
+          cache: npm
+      - run: node --version && git --version
+      - run: npm ci --ignore-scripts
+      # The drill clones the checkout into the OS temp folder; point that at a folder we can keep as evidence.
+      - name: Make the drill's temp folder
+        run: |
+          mkdir -p "$RUNNER_TEMP/drill"
+          echo "TMPDIR=$RUNNER_TEMP/drill" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP/drill" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP/drill" >> "$GITHUB_ENV"
+      - name: node pull-the-plug.ts
+        run: node pull-the-plug.ts 2> drill.jsonl | tee drill.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drill-${{ matrix.os }}
+          path: |
+            drill.txt
+            drill.jsonl
+            ${{ runner.temp }}/drill/*/runs/
+            ${{ runner.temp }}/drill/*/morning/
+          if-no-files-found: ignore
