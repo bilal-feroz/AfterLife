@@ -175,7 +175,7 @@ A call gets at most `CREW_CONNECT_RETRIES` more tries (default 3; 0 turns retrie
 
 ## How it's built
 
-Every module starts as a spec in [`docs/tasks`](docs/tasks), is written by **Tirion** from that spec (run headless by [`scripts/tirion-task.ps1`](scripts/tirion-task.ps1), with [`AGENTS.md`](AGENTS.md) in force), and is checked by **SonarQube Cloud** before it lands. Tirion's receipt for every build session is kept in [`docs/build-log`](docs/build-log).
+Every module starts as a spec in [`docs/tasks`](docs/tasks), is written by **Tirion** from that spec (run headless by [`scripts/tirion-task.ps1`](scripts/tirion-task.ps1), with [`AGENTS.md`](AGENTS.md) in force), and is checked by **SonarQube Cloud**. The first eight modules (T01 to T08) were pushed straight to `main`, where SonarQube Cloud analyses them. Every module since T09 came through a pull request that passed the tests and the quality gate before it was merged. Tirion's receipt for every build session is kept in [`docs/build-log`](docs/build-log).
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for how the shop, the crash harness and the crew fit together.
 
