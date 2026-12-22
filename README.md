@@ -1,5 +1,8 @@
 # AFTERLIFE
 
+[![CI](https://github.com/bilal-feroz/AfterLife/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bilal-feroz/AfterLife/actions/workflows/ci.yml?query=branch%3Amain)
+[![Quality gate](https://sonarcloud.io/api/project_badges/measure?project=bilal-feroz_AfterLife&metric=alert_status)](https://sonarcloud.io/project/overview?id=bilal-feroz_AfterLife)
+
 **A night crew that resurrects crashed background jobs on evidence, not hope.**
 
 > 00:45 IST, on the live night shift. An outage kills the order worker just after it charged the customer's card, and order `ord_1_000225` is stuck in `PROCESSING`.
@@ -17,6 +20,25 @@ AFTERLIFE is a team of AI agents that takes the night shift for the most dreaded
 6. **leaves a Morning Report** of what died, what came back and what needs a human.
 
 Built for the [WeMakeDevs Night Shift hackathon](https://www.wemakedevs.org/hackathons/nightshift) with **Tirion** (Sonar's coding agent), **SonarQube Cloud** and **Omega** (Future AGI's agent framework).
+
+## Judges: start here
+
+**Pull the plug yourself.** It takes about three minutes and needs no keys or accounts, only git and **Node.js 22.18 or later** (check with `node --version`):
+
+```sh
+git clone https://github.com/bilal-feroz/AfterLife
+cd AfterLife
+npm ci
+node pull-the-plug.ts
+```
+
+It SIGKILLs the crew in the middle of a night, starts it again, and ends with `PASS` or `FAIL` and one line per check. CI runs the same drill on Linux, macOS and Windows, on every pull request and every push to `main`. [What it prints, and its options](#pull-the-plug-yourself).
+
+**See what it did on its own:**
+
+- **The unattended run, 6 h 26 min:** [the log](runs/2026-12-20-live-shift/night-shift.log) and [how it ran](runs/2026-12-20-live-shift).
+- **The Morning Report:** [as filed at 06:12](runs/2026-12-20-live-shift/morning/2026-12-20.md), and [the same night re-filed](runs/2026-12-20-live-shift-refiled) after we found what it got wrong.
+- **The fix Tirion made that night:** [pull request #20](https://github.com/bilal-feroz/AfterLife/pull/20), left open for a person to merge.
 
 ## What it shows so far
 
