@@ -209,7 +209,7 @@ Every round is saved to `.afterlife/gate/<night>-<pr>.json`, so a restarted crew
 
 Settings: `SONAR_HOST` (default `https://sonarcloud.io`), `SONAR_PROJECT_KEY` (default `bilal-feroz_AfterLife`, a public project, so no token is needed), `SONAR_TOKEN` (only for private projects), `SONAR_ORGANIZATION` (default: the part of the project key before `_` on SonarQube Cloud), `SONAR_TIMEOUT_MS` (default 30000), `SONAR_WAIT_TIMEOUT_SECONDS` (default 1200), `SONAR_POLL_SECONDS` (first pause, default 5, doubling up to `SONAR_MAX_POLL_SECONDS`, default 60) and `AFTERLIFE_MERGE` (`auto` or `human`). It also reads the Surgeon's settings for Tirion, git and `gh`. The tests use a fake SonarQube built on `node:http` on 127.0.0.1 (`crew/gatekeeper/fake-sonar.ts`).
 
-[`crew/gatekeeper/branch-protection.md`](crew/gatekeeper/branch-protection.md) explains how `main` is protected: the SonarQube check is required, so nothing merges without the quality gate.
+[`crew/gatekeeper/branch-protection.md`](crew/gatekeeper/branch-protection.md) gives the branch protection rule that makes GitHub require the SonarQube check too, and how to apply it. That rule is not applied on this repository: the Gatekeeper holds the crew's own merges to the quality gate, and a person can still push to `main`.
 
 ## The Night Clerk (T12)
 
@@ -228,7 +228,7 @@ An optional Omega agent pass (`crew/clerk/voice.ts`) rewrites the Markdown and t
 ## AI tools used
 
 - **Tirion** (Sonar) wrote the project's code: every module, its tests and every fix, from the specs in `docs/tasks`, in recorded sessions (see [`docs/build-log`](docs/build-log)). The crew also runs Tirion at night as its Surgeon.
-- **SonarQube Cloud** analyses every push and pull request, and its quality gate decides what merges.
+- **SonarQube Cloud** analyses `main` and every pull request. The Gatekeeper merges nothing that its quality gate hasn't passed.
 - **Omega** (Future AGI) runs the crew: workflows with checkpoints, durable-task sagas, work queues, scheduling and the CLI-subagent supervisor that runs Tirion.
 - **Claude Code** (Anthropic) was used alongside them, as planner and reviewer. It researched the hackathon and the sponsor tools, and wrote the specs in `docs/tasks`, `docs/ARCHITECTURE.md`, `docs/omega-notes.md`, this README, the CI workflow and `scripts/tirion-task.ps1`. It also read every diff Tirion produced, ran the type check, the tests and live probes, and wrote the review notes in `docs/build-log/*.review-*.md` that went back to Tirion's session.
 
