@@ -64,7 +64,7 @@ The night workflow runs the six agents in order and picks up again from its last
 
 ## Pull the plug yourself
 
-You need Node.js 22.18 or later and git. From a checkout:
+You need Node.js 22.18 or later and git. On an older Node, `npm ci` stops with `Unsupported engine`, and running a `.ts` file fails with `Unknown file extension ".ts"`. From a checkout:
 
 ```sh
 npm ci
