@@ -1,8 +1,8 @@
-# How `main` is protected
+# How to protect `main`
 
-SonarQube Cloud is the merge authority. Nothing lands on `main` unless SonarQube Cloud's quality gate passes it, and that holds for the crew and for people alike.
+SonarQube Cloud is the merge authority. The Gatekeeper enforces that in code for every merge the crew makes. The rule below makes GitHub enforce it too, for the crew and for people alike. It has no effect until it is applied: see [Setting it up with `gh`](#setting-it-up-with-gh).
 
-## The rule on `main`
+## The rule for `main`
 
 | Setting | Value | Why |
 | --- | --- | --- |
@@ -56,4 +56,4 @@ gh api --method PUT "repos/{owner}/{repo}/branches/main/protection" --input prot
 
 - `crew/gatekeeper/sonar.ts` only reads the SonarQube Web API: every call is a `GET` to one of `READ_ONLY_ENDPOINTS`. No function marks an issue as a false positive, changes an issue, or changes the quality gate. The tests check that.
 - The fix prompt tells Tirion not to mark issues as false positives or won't fix, not to change the quality gate, and not to change `.sonarcloud.properties`.
-- The Gatekeeper merges with `--match-head-commit`, so it only merges the commit SonarQube analysed, the crash matrix passed and no blocking new issue held back. Branch protection still requires the SonarQube check, so a merge the gate hasn't passed fails on GitHub as well.
+- The Gatekeeper merges with `--match-head-commit`, so it only merges the commit SonarQube analysed, the crash matrix passed and no blocking new issue held back. Once the rule above is applied, a merge the gate hasn't passed fails on GitHub as well.
