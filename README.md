@@ -67,7 +67,7 @@ Moving to a durable framework is not enough by itself. The naive port re-runs th
 
 **The Resurrector and a late worker.** A recovery takes a fencing token on the order, so a legacy worker that wakes up late can't change the order or put it back in the queue. The fence can't stop calls that worker makes to other services. The end-to-end test shows that honestly: with every service up, the late worker books a second shipment. The Coroner's next sweep, its aftercare, catches it and quarantines the order with the duplicate named. See [the fence's limits](docs/ARCHITECTURE.md#resurrector-never-two-workers-on-one-order).
 
-**The Gatekeeper on its own pull request.** Before it was merged, the Gatekeeper judged [its own pull request](https://github.com/bilal-feroz/AfterLife/pull/2) against live SonarQube Cloud:
+**The Gatekeeper on its own pull request.** Before it was merged, the Gatekeeper's own checks judged [its own pull request](https://github.com/bilal-feroz/AfterLife/pull/2) against live SonarQube Cloud. The crew was not wired together yet, so the reviewer, Claude Code, ran them by hand:
 
 | Round | Verdict | What it found |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ Moving to a durable framework is not enough by itself. The naive port re-runs th
 | 2 | Red | 3 new reliability bugs, in the code Tirion wrote to fix round 1 |
 | 3 | Green | Merged at the exact commit SonarQube analysed |
 
-Each red round's fix prompt was written by the Gatekeeper's own code and sent unedited to the same Tirion session.
+Each red round's fix prompt was written by the Gatekeeper's own code. The reviewer passed it on unedited, inside the review notes, to the same Tirion session.
 
 **Status.** Built so far:
 - the shop, its four services and the legacy job;
